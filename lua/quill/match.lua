@@ -1,12 +1,12 @@
 -- finding the text an edit names in a file. the text is looked for exactly first; when it is not there, a
 -- few differences a model makes without meaning them are forgiven, each only when it leaves exactly one place:
--- line ends, spaces at the end of a line, line numbers copied from a reading, indentation and curly quotes.
+-- line numbers copied from a reading, spaces at the end of a line, indentation and curly quotes.
 local M = {}
 
--- found returns where every occurrence of a text starts, none overlapping another.
+-- found returns where every occurrence of a text starts, none overlapping another. nothing is nowhere.
 local function found(text, needle)
 	local starts, from = {}, 1
-	while true do
+	while needle ~= "" do
 		local at = text:find(needle, from, true)
 		if not at then
 			return starts
@@ -14,6 +14,7 @@ local function found(text, needle)
 		starts[#starts + 1] = at
 		from = at + #needle
 	end
+	return starts
 end
 
 -- line is the number of the line a byte of a text is on.
@@ -48,16 +49,17 @@ local function straight(text)
 	return (text:gsub("\226\128[\152\153]", "'"):gsub("\226\128[\156\157]", '"'))
 end
 
--- numbered strips the line numbers a reading puts before each line, when every line that says anything has one.
+-- numbered strips the line numbers a reading puts before each line: a number and a tab, as read writes them
+-- and nothing looser, on every line that says anything. text that is nothing but numbers is left alone.
 local function numbered(text)
 	local lines, stripped = split(text), {}
 	local any = false
 	for index, each in ipairs(lines) do
-		local rest = each:match("^%s*%d+\t(.*)$") or each:match("^%s*%d+[:|] ?(.*)$")
+		local rest = each:match("^%s*%d+\t(.*)$")
 		if not rest and trim(each) ~= "" then
 			return nil
 		end
-		any = any or rest ~= nil
+		any = any or (rest ~= nil and trim(rest) ~= "")
 		stripped[index] = rest or each
 	end
 	if not any then
@@ -86,7 +88,9 @@ local function windows(file, old, key)
 	return places
 end
 
--- indented gives new lines the indentation the file has where the old lines were found.
+-- indented gives new lines the indentation the file has where the old lines were found. between tabs and
+-- spaces every level is translated, not the first only. text written from the margin for a file that indents
+-- with tabs has its own levels: the smallest indent it uses.
 local function indented(new, old, file, at)
 	local theirs, ours
 	for offset, each in ipairs(old) do
@@ -98,16 +102,24 @@ local function indented(new, old, file, at)
 	if not theirs or theirs == ours then
 		return new
 	end
-	-- where one side indents with tabs and the other with spaces, every level is translated, not the first only.
 	local tabbed = ours:match("^\t+$") and theirs:match("^ +$") and #theirs % #ours == 0 and #theirs / #ours
 	local spaced = ours:match("^ +$") and theirs:match("^\t+$") and #ours % #theirs == 0 and #ours / #theirs
 	local lines = split(new)
+	if theirs == "" and ours:match("^\t+$") then
+		for _, each in ipairs(lines) do
+			local lead = #each:match("^ *")
+			if lead > 0 and trim(each) ~= "" then
+				tabbed = math.min(tabbed or lead, lead)
+			end
+		end
+	end
+	local margin = theirs == "" and tabbed and ours or ""
 	for index, each in ipairs(lines) do
 		if trim(each) ~= "" then
 			if tabbed then
 				local lead = each:match("^ *")
 				local rest = string.rep(" ", #lead % tabbed) .. each:sub(#lead + 1)
-				lines[index] = string.rep("\t", math.floor(#lead / tabbed)) .. rest
+				lines[index] = margin .. string.rep("\t", math.floor(#lead / tabbed)) .. rest
 			elseif spaced then
 				local lead = each:match("^\t*")
 				lines[index] = string.rep(" ", #lead * spaced) .. each:sub(#lead + 1)
@@ -165,16 +177,18 @@ local rungs = {
 -- replace puts new in place of old in a text. it returns the new text and what was done: how many places, the
 -- line the first one starts on, and how the text was found when not exactly. when it cannot, it returns nothing
 -- and why: `many` with the lines of every place, or `none` with the lines that come closest.
+-- a file with windows line ends keeps them: a reading shows none, so the assistant writes none. places found
+-- by a forgiven difference are replaced from the last to the first, and one that runs into the next is left.
 function M.replace(text, old, new, all)
-	local attempts = { { old, new } }
-	if text:find("\r\n", 1, true) and not old:find("\r", 1, true) then
-		attempts[#attempts + 1] =
-			{ (old:gsub("\n", "\r\n")), (new:gsub("\n", "\r\n")), "line ends were matched to the file's" }
+	local crlf = text:find("\r\n", 1, true) ~= nil
+	local function ends(piece)
+		return crlf and (piece:gsub("\r?\n", "\r\n")) or piece
 	end
+	local attempts = { { ends(old), ends(new) } }
 	local bare = numbered(old)
 	if bare then
 		old, new = bare, numbered(new) or new
-		attempts[#attempts + 1] = { old, new, "the line numbers copied into old_string were dropped" }
+		attempts[#attempts + 1] = { ends(old), ends(new), "the line numbers copied into old_string were dropped" }
 	end
 	for _, attempt in ipairs(attempts) do
 		local starts = found(text, attempt[1])
@@ -205,18 +219,24 @@ function M.replace(text, old, new, all)
 	end
 	for _, rung in ipairs(rungs) do
 		local places = windows(file, wanted, rung.key)
-		if #places > 1 then
-			return nil, { kind = "many", lines = places, how = rung.how }
+		if #places > 1 and not all then
+			return nil, { kind = "many", lines = places }
 		end
-		if #places == 1 then
-			local at, last = places[1], places[1] + #wanted - 1
-			local stop = (starts[last + 1] or #text + 1) - 1
-			if not whole and text:sub(stop, stop) == "\n" then
-				stop = stop - (text:sub(stop - 1, stop - 1) == "\r" and 2 or 1)
+		if #places > 0 then
+			local changed, count, first, limit = text, 0, nil, #file + 1
+			for index = #places, 1, -1 do
+				local at, last = places[index], places[index] + #wanted - 1
+				if last < limit then
+					local stop = (starts[last + 1] or #text + 1) - 1
+					if not whole and text:sub(stop, stop) == "\n" then
+						stop = stop - (text:sub(stop - 1, stop - 1) == "\r" and 2 or 1)
+					end
+					first = ends(rung.indent and indented(new, wanted, file, at) or new)
+					changed = changed:sub(1, starts[at] - 1) .. first .. changed:sub(stop + 1)
+					count, limit = count + 1, at
+				end
 			end
-			local put = rung.indent and indented(new, wanted, file, at) or new
-			return text:sub(1, starts[at] - 1) .. put .. text:sub(stop + 1),
-				{ count = 1, line = at, how = rung.how, new = put }
+			return changed, { count = count, line = limit, how = rung.how, new = first }
 		end
 	end
 	local from, to = closest(file, wanted)
