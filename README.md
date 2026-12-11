@@ -20,13 +20,12 @@ what happens to a change is wraith's to decide, by your mode: in `manual` you se
 
 an edit names the text it replaces. quill looks for it exactly as written. when it is not there, a few differences a model makes without meaning them are forgiven, each only when it leaves exactly one place:
 
-1. line ends: the file has windows line ends and the text does not.
-2. line numbers: the text was copied from a reading with its numbers.
-3. spaces at the end of a line.
-4. indentation: the text is indented differently from the file. the new text is given the file's indentation, level by level between tabs and spaces.
-5. curly quotes where the file has straight ones, or the other way round.
+1. line numbers: the text was copied from a reading with its numbers, a number and a tab before every line.
+2. spaces at the end of a line.
+3. indentation: the text is indented differently from the file. the new text is given the file's indentation, level by level between tabs and spaces.
+4. curly quotes where the file has straight ones, or the other way round.
 
-the reply says when one of these was needed, so the assistant copies more carefully the next time. nothing is guessed: text that stands in two places changes nothing and the reply names the lines of each, and text that is nowhere changes nothing and the reply shows the lines of the file that come closest.
+the reply says when one of these was needed, so the assistant copies more carefully the next time. with `replace_all` every such place is changed. a file with windows line ends keeps them, whatever the assistant wrote. nothing is guessed: text that stands in two places changes nothing and the reply names the lines of each, and text that is nowhere changes nothing and the reply shows the lines of the file that come closest.
 
 ```
 nothing was changed: old_string matches 2 places in scan.go, at lines 12, 48. add the lines around the one you mean until it matches one place, or set replace_all to change them all.
@@ -34,16 +33,18 @@ nothing was changed: old_string matches 2 places in scan.go, at lines 12, 48. ad
 
 ## what write refuses
 
-- a file that exists and that the assistant has not read in this conversation, or that changed after it read it. it is told to read it first, or to use `edit`.
-- content in which a line stands for text that was left out, such as `// ... rest of the file ...`.
+- a file that exists and that the assistant has not read in this conversation, or that is no longer as it last had it: as it was read, or as its own last change left it. it is told to read it first, or to use `edit`. after `/undo`, or after you changed its text in the editor before applying it, it reads the file again.
+- content in which a line stands for text that was left out, such as `// ... rest of the file ...`: a line of words that opens with an ellipsis, or a comment that opens with such words and ends with one. a spread, a variadic or a message that trails off is code and is written.
 
-`edit` needs no reading first: the text it names either stands in the file or it does not.
+`edit` needs no reading first: the text it names either stands in the file or it does not. an edit of a file the assistant never read does not count as having read it.
 
 ## what the assistant is shown
 
-a reading and the reply to a change go through wraith like any tool's reply, so a private value of yours in a file is shown to the assistant as its reference, `wraith::NAME`, and an edit that names the reference finds the value. quill does not read the directory in which wraith keeps those values.
+a reading and the reply to a change go through wraith like any tool's reply, so a private value of yours in a file is shown to the assistant as its reference, `wraith::NAME`, and an edit that names the reference finds the value.
 
-after a change, when the language's own checker is installed, quill runs it on the file as it would stand and tells the assistant what it found, so a missing bracket is fixed in the next step and not three steps later. the change is still made: a file is often broken halfway through a larger change.
+three places of wraith's own are neither read nor changed, by their path or through a link to it: the directory of your private values, `config.yaml`, which may hold a provider's key, and the directory of a chatgpt sign-in. every other file you can read, `read` reads, anywhere on the machine and without a question: a command would have to be approved to do the same, so keep that in mind where a file holds a secret that is not one of your variables.
+
+after a change, when the language's own checker is installed, quill runs it on the file as it would stand and tells the assistant what it found, so a missing bracket is fixed in the next step and not three steps later. the change is still made: a file is often broken halfway through a larger change. a file that did not parse before the change either is not reported: it is written in a dialect the checker does not read, such as jsx in a `.js` file or comments in json, or was broken already.
 
 | files | checker |
 | --- | --- |
@@ -61,7 +62,7 @@ a check that takes more than two seconds is dropped.
 
 - a file of up to 1 mib is changed; a larger one is left to a command. up to 4 mib is read, in parts.
 - a line longer than 2,000 bytes is cut in a reading, and the reading says so.
-- a file that holds a nul byte is not text and is neither read nor changed.
+- a file that holds a nul byte is not text and is neither read nor changed. neither is anything that is not a file: a pipe, a device.
 - the arguments of one call are limited by wraith to 256 kib, so that is the most `write` takes at once.
 
 ## configuration
@@ -85,7 +86,7 @@ require("shroud").setup({
 })
 ```
 
-an unknown option stops the package from loading, with a message that names it. requires wraith host api 2 with `wraith.capabilities.tool_inline`, `tool_changes` and `filesystem`; the checkers also need `process`.
+an unknown option stops the package from loading, with a message that names it. requires wraith host api 2 with `wraith.capabilities.tool_inline`, `tool_changes` and `filesystem`; the checkers also need `process`. a link to one of wraith's private places is recognised on a wraith whose `fs.stat` reports `resolved`.
 
 ## development
 
@@ -95,6 +96,6 @@ format lua with [stylua](https://github.com/JohnnyMorganz/StyLua) 2.6.0 using th
 stylua --check --verify lua
 ```
 
-wraith's integration tests drive the pinned commit of this package through the host: readings whole and in parts, edits that match exactly, by a forgiven difference, twice and not at all, the refusals of `write`, a private value kept as its reference, and the syntax check.
+wraith's integration tests drive the pinned commit of this package through the host: readings whole and in parts, edits that match exactly, by a forgiven difference, twice and not at all, windows line ends, the refusals of `write`, wraith's private places, a private value kept as its reference, and the syntax check.
 
 licensed under [gnu gpl v3](LICENSE).

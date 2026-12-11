@@ -44,12 +44,6 @@ local function count(number, noun)
 	return number .. " " .. noun .. (number == 1 and "" or "s")
 end
 
--- private reports a path where wraith keeps the values the user does not show the assistant.
-local function private(path)
-	local kept = wraith.paths.stdpath("config") .. "/variables"
-	return path == kept or path:sub(1, #kept + 1) == kept .. "/"
-end
-
 -- stat describes a path, following links, or says it is not there.
 local function stat(path)
 	local found, info = pcall(wraith.fs.stat, path, { follow = true, missing_ok = true })
@@ -59,11 +53,64 @@ local function stat(path)
 	return info
 end
 
--- remember notes that the conversation has the file as it now stands in front of it.
-local function remember(session, path)
+-- real is a path with the links on the way to it followed, as far as the path exists.
+local function real(path)
+	local rest = ""
+	while path ~= "" do
+		local info = stat(path)
+		if info and info.exists then
+			return (info.resolved or path) .. rest
+		end
+		local parent, name = path:match("^(.*)/([^/]*)$")
+		if not parent then
+			break
+		end
+		path, rest = parent, "/" .. name .. rest
+	end
+	return rest
+end
+
+-- private reports a path where wraith keeps what the user does not show the assistant: the values of their
+-- variables, the settings that hold a provider's key and a sign-in. a link to such a place is one too.
+local function private(path)
+	local config, data = wraith.paths.stdpath("config"), wraith.paths.stdpath("data")
+	path = real(path)
+	for _, kept in ipairs({ config .. "/variables", config .. "/config.yaml", data .. "/chatgpt" }) do
+		kept = real(kept)
+		if path == kept or path:sub(1, #kept + 1) == kept .. "/" then
+			return true
+		end
+	end
+	return false
+end
+
+local secret =
+	"that is where wraith keeps what the user does not show an assistant: their private values, keys and sign-ins."
+
+-- remember notes how a file stands now that the conversation has the whole of it in front of it. wrote is the
+-- size of what a change of the conversation's own would leave there, should the user let it be made.
+local function remember(session, path, wrote)
 	local info = stat(path)
+	local there = info and info.exists
 	seen[session] = seen[session] or {}
-	seen[session][path] = info and info.exists and { size = info.size, modified = info.modified_ms } or true
+	seen[session][path] = { size = there and info.size, modified = there and info.modified_ms, wrote = wrote }
+end
+
+-- known reports whether a file still stands as the conversation last had it: as it was read, or as the
+-- conversation's own change left it.
+local function known(session, path)
+	local kept, info = seen[session] and seen[session][path], stat(path)
+	if not kept then
+		return false, "unread"
+	end
+	if
+		info
+		and info.exists
+		and (info.size == kept.wrote or info.size == kept.size and info.modified_ms == kept.modified)
+	then
+		return true
+	end
+	return false, "changed"
 end
 
 -- load reads a whole file of text for a change. it returns nothing and why for one that cannot be changed here.
@@ -112,17 +159,37 @@ local function numbered(lines, from, to, room)
 	return table.concat(out, "\n"), last
 end
 
--- placeholder finds a line that stands for text the assistant left out, such as "... rest of the file ...".
+local leaders = { "<!--", "{/*", "/*", "//", "--", "#", ";", "%", "*" }
+local leftOut =
+	{ "rest of", "existing", "remaining", "unchanged", "as before", "previous", "omitted", "stays the same", "same as" }
+local opening = { "rest of", "the rest", "existing", "remaining", "previous", "unchanged", "same as", "omitted" }
+
+-- placeholder finds a line that stands for text the assistant left out, such as "// ... rest of the file ...".
+-- it is a line of words and not of code: one that opens with an ellipsis and a space, or a comment that opens
+-- with such words and ends with an ellipsis. a spread, a variadic or a message that trails off is neither.
 local function placeholder(content, before)
-	local words =
-		{ "rest of", "existing", "remaining", "unchanged", "as before", "previous code", "omitted", "stays the same" }
 	local number = 0
 	for line in (content .. "\n"):gmatch("(.-)\n") do
 		number = number + 1
-		local said = line:lower()
-		if #line <= 120 and (said:find("...", 1, true) or said:find("…", 1, true)) then
-			for _, word in ipairs(words) do
-				if said:find(word, 1, true) and not (before and before:find(line, 1, true)) then
+		local body, comment = line:gsub("^%s+", ""):gsub("%s+$", ""), false
+		for _, leader in ipairs(leaders) do
+			if body:sub(1, #leader) == leader then
+				body, comment = body:sub(#leader + 1):gsub("^%s+", ""), true
+				break
+			end
+		end
+		body = body:gsub("%s*%*/}?$", ""):gsub("%s*%-%->$", ""):lower()
+		local opens = body:find("^%.%.%.%s") or body:find("^…%s")
+		local closes = comment and (body:sub(-3) == "..." or body:sub(-3) == "…")
+		if closes and not opens then
+			closes = false
+			for _, word in ipairs(opening) do
+				closes = closes or body:sub(1, #word) == word
+			end
+		end
+		if #line <= 120 and (opens or closes) and not body:find('[={%["]') then
+			for _, word in ipairs(leftOut) do
+				if body:find(word, 1, true) and not (before and before:find(line, 1, true)) then
 					return number, (line:gsub("^%s+", ""))
 				end
 			end
@@ -149,16 +216,19 @@ function M.setup(options)
 	end
 
 	-- propose ends a call with the file as it would be, for wraith to make of it what the mode says, and with
-	-- what a syntax check of it found.
-	local function propose(ctx, path, name, row, content, text)
+	-- what a syntax check of it found. before is the file as it stands, when there is one. a conversation that
+	-- wrote the whole file, or had read it, has it in front of it afterwards as well.
+	local function propose(ctx, path, name, row, content, text, before)
 		local function hand(problem)
 			if problem then
 				text = text
 					.. "\nthe file does not parse as it would now stand; fix it with another change:\n"
 					.. problem
 			end
-			seen[ctx.data.session] = seen[ctx.data.session] or {}
-			seen[ctx.data.session][path] = true
+			local session = ctx.data.session
+			if row == "write" or seen[session] and seen[session][path] then
+				remember(session, path, #content)
+			end
 			wraith.invocation.finish(ctx.invocation.id, {
 				text = text,
 				summary = row .. " " .. name,
@@ -166,7 +236,7 @@ function M.setup(options)
 			})
 		end
 		if checks then
-			check.run(path, content, hand)
+			check.run(path, content, before, ctx.invocation.id, hand)
 		else
 			hand(nil)
 		end
@@ -205,11 +275,7 @@ function M.setup(options)
 			local path = absolute(args.path, directory)
 			local name = shown(path, directory)
 			if private(path) then
-				return answer(
-					ctx,
-					"read " .. name .. " · refused",
-					"not read: that is where the user's private values are kept."
-				)
+				return answer(ctx, "read " .. name .. " · refused", "not read: " .. secret)
 			end
 			local info, problem = stat(path)
 			if not info then
@@ -251,7 +317,7 @@ function M.setup(options)
 			if not read then
 				return answer(ctx, "read " .. name .. " · failed", "not read: " .. tostring(result))
 			end
-			if result.data:sub(1, 8192):find("%z") then
+			if result.data:find("\0", 1, true) then
 				return answer(
 					ctx,
 					"read " .. name .. " · not text",
@@ -322,7 +388,7 @@ function M.setup(options)
 				answer(ctx, "edit " .. name .. " · " .. why, "nothing was changed: " .. text)
 			end
 			if private(path) then
-				return refuse("refused", "that is where the user's private values are kept.")
+				return refuse("refused", secret)
 			end
 			if args.old_string == args.new_string then
 				return refuse("no change", "old_string and new_string are the same.")
@@ -338,6 +404,9 @@ function M.setup(options)
 			if not content then
 				if done.kind == "many" then
 					local where = table.concat(done.lines, ", ", 1, math.min(#done.lines, 12))
+					if #done.lines > 12 then
+						where = where .. " and " .. (#done.lines - 12) .. " more"
+					end
 					return refuse(
 						"matches " .. #done.lines .. " places",
 						"old_string matches "
@@ -387,7 +456,7 @@ function M.setup(options)
 				text = text .. " the file now reads, at lines " .. from .. "-" .. math.min(to, from + 39) .. ":\n"
 				text = text .. numbered(lines, from, math.min(to, from + 39), math.max(256, ctx.data.budget - 400))
 			end
-			propose(ctx, path, name, "edit", content, text)
+			propose(ctx, path, name, "edit", content, text, before)
 		end,
 	})
 
@@ -419,7 +488,7 @@ function M.setup(options)
 				answer(ctx, "write " .. name .. " · " .. why, "nothing was written: " .. text)
 			end
 			if private(path) then
-				return refuse("refused", "that is where the user's private values are kept.")
+				return refuse("refused", secret)
 			end
 			if #args.content > largest then
 				return refuse("too large", "the content is larger than 1 mib.")
@@ -429,23 +498,18 @@ function M.setup(options)
 				return refuse("failed", problem)
 			end
 			if exists then
-				local known = seen[ctx.data.session] and seen[ctx.data.session][path]
-				if not known then
+				local same, why = known(ctx.data.session, path)
+				if why == "unread" then
 					return refuse(
 						"not read yet",
 						name
 							.. " exists and you have not read it in this conversation. read it first, or change part of it with edit."
 					)
 				end
-				local info = stat(path)
-				if
-					type(known) == "table"
-					and info
-					and (info.size ~= known.size or info.modified_ms ~= known.modified)
-				then
+				if not same then
 					return refuse(
 						"changed since read",
-						name .. " changed after you read it. read it again before you replace it."
+						name .. " is not as you last had it. read it again before you replace it."
 					)
 				end
 			end
@@ -457,12 +521,12 @@ function M.setup(options)
 						.. at
 						.. " of the content stands for text you left out ("
 						.. line
-						.. "). write the whole file, or change part of it with edit."
+						.. "). write the whole file, or change part of it with edit. if that line belongs in the file as it is, write the file without it and add the line with edit."
 				)
 			end
 			local lines = #match.split(args.content)
 			local text = (exists and "replaced " or "created ") .. name .. " with " .. count(lines, "line") .. "."
-			propose(ctx, path, name, "write", args.content, text)
+			propose(ctx, path, name, "write", args.content, text, before)
 		end,
 	})
 end
