@@ -1,6 +1,6 @@
 # quill
 
-the assistant's hands on your files: `read`, `edit` and `write`. reading is answered at once. a change is never written by quill: it works out the file as it would be and hands it to wraith, which shows you the diff, asks you when your mode says so, writes it and can undo it.
+the assistant's hands on your files: `read`, `edit` and `write`. a reading names the file it read, so wraith can ask you before the assistant is given it: it does in manual and blocks mode, and not in auto mode, unless `execution.auto_share` says otherwise. a change is never written by quill: it works out the file as it would be and hands it to wraith, which shows you the diff, asks you when your mode says so, writes it and can undo it.
 
 quill ships with wraith and loads through Shroud. without it the assistant changes files the way it did before, with `sed`, heredocs and redirects in commands.
 

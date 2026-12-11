@@ -277,17 +277,22 @@ function M.setup(options)
 			if private(path) then
 				return answer(ctx, "read " .. name .. " · refused", "not read: " .. secret)
 			end
+			-- tell ends the call with what it found of the file and names the file, so that wraith can ask the
+			-- user before the assistant is given it where reads ask.
+			local function tell(row, text)
+				wraith.invocation.finish(ctx.invocation.id, { text = text, summary = row, read = { path = path } })
+			end
 			local info, problem = stat(path)
 			if not info then
-				return answer(ctx, "read " .. name .. " · failed", "not read: " .. problem)
+				return tell("read " .. name .. " · failed", "not read: " .. problem)
 			end
 			if not info.exists then
-				return answer(ctx, "read " .. name .. " · no such file", "there is no " .. name .. ".")
+				return tell("read " .. name .. " · no such file", "there is no " .. name .. ".")
 			end
 			if info.type == "directory" then
 				local listed, result = pcall(wraith.fs.list, path, { limit = 400 })
 				if not listed then
-					return answer(ctx, "read " .. name .. " · failed", "not listed: " .. tostring(result))
+					return tell("read " .. name .. " · failed", "not listed: " .. tostring(result))
 				end
 				local names = {}
 				for _, entry in ipairs(result.entries) do
@@ -298,14 +303,13 @@ function M.setup(options)
 				if result.truncated then
 					head = name .. " is a directory; its first " .. #names .. " entries"
 				end
-				return answer(ctx, "listed " .. name .. " · " .. #names, head .. ":\n" .. table.concat(names, "\n"))
+				return tell("listed " .. name .. " · " .. #names, head .. ":\n" .. table.concat(names, "\n"))
 			end
 			if info.type ~= "file" then
-				return answer(ctx, "read " .. name .. " · not a file", name .. " is not a file.")
+				return tell("read " .. name .. " · not a file", name .. " is not a file.")
 			end
 			if info.size > 4 * largest then
-				return answer(
-					ctx,
+				return tell(
 					"read " .. name .. " · too large",
 					name
 						.. " holds "
@@ -315,19 +319,15 @@ function M.setup(options)
 			end
 			local read, result = pcall(wraith.fs.read, path, { max_bytes = 4 * largest })
 			if not read then
-				return answer(ctx, "read " .. name .. " · failed", "not read: " .. tostring(result))
+				return tell("read " .. name .. " · failed", "not read: " .. tostring(result))
 			end
 			if result.data:find("\0", 1, true) then
-				return answer(
-					ctx,
-					"read " .. name .. " · not text",
-					name .. " is not text: " .. info.size .. " bytes."
-				)
+				return tell("read " .. name .. " · not text", name .. " is not text: " .. info.size .. " bytes.")
 			end
 			local lines = match.split(result.data)
 			if #lines == 0 then
 				remember(ctx.data.session, path)
-				return answer(ctx, "read " .. name .. " · empty", name .. " is empty.")
+				return tell("read " .. name .. " · empty", name .. " is empty.")
 			end
 			local from = args.offset or 1
 			if from < 0 then
@@ -335,8 +335,7 @@ function M.setup(options)
 			end
 			from = math.max(1, from)
 			if from > #lines then
-				return answer(
-					ctx,
+				return tell(
 					"read " .. name .. " · past the end",
 					name .. " has " .. count(#lines, "line") .. "; line " .. from .. " is past its end."
 				)
@@ -349,7 +348,7 @@ function M.setup(options)
 				head = head .. "; more follows: repeat the call with offset " .. (last + 1)
 			end
 			remember(ctx.data.session, path)
-			answer(ctx, "read " .. name .. " · " .. span, head .. ":\n" .. text)
+			tell("read " .. name .. " · " .. span, head .. ":\n" .. text)
 		end,
 	})
 
