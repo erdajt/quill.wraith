@@ -15,7 +15,6 @@ local checkers = {
 	rb = { "ruby", "-c" },
 	lua = { "luac", "-p" },
 }
-local serial = 0
 
 -- last keeps the end of what a checker said, where the fault is named.
 local function last(text, most)
@@ -26,23 +25,11 @@ local function last(text, most)
 	return table.concat(lines, "\n", math.max(1, #lines - most + 1))
 end
 
--- run checks content as the file at path would hold it and calls done with what is wrong, or with nothing
--- when it is sound, the language has no checker here, or the check did not end in two seconds.
-function M.run(path, content, done)
-	local extension = path:match("%.([%w]+)$")
-	extension = extension and extension:lower()
-	if extension == "json" then
-		local sound, problem = pcall(wraith.json.decode, content)
-		return done(not sound and "json: " .. tostring(problem):gsub("^.-:%d+: ", "") or nil)
-	end
-	local checker = extension and checkers[extension]
-	if not checker or not wraith.capabilities.process then
-		return done(nil)
-	end
-
-	serial = serial + 1
+-- examine checks one text as the file at path would hold it and calls done with what the checker said is wrong,
+-- or with nothing. the checker reads a copy named after the call, so two checks never share one.
+local function examine(checker, extension, path, content, name, done)
 	local directory = wraith.paths.stdpath("cache") .. "/quill"
-	local copy = directory .. "/check-" .. serial .. "." .. extension
+	local copy = directory .. "/check-" .. name:gsub("[^%w%-]", "") .. "." .. extension
 	local argv = {}
 	for index, word in ipairs(checker) do
 		argv[index] = word
@@ -61,7 +48,6 @@ function M.run(path, content, done)
 				local read, page = pcall(wraith.process.output, ctx.resource.id, { stream = "stderr" })
 				local text = read and page.data or ""
 				if text ~= "" then
-					-- the checker read a copy: it is told about under the file's own name.
 					local named = text:gsub(copy:gsub("%p", "%%%0"), (path:gsub("%%", "%%%%")))
 					said = checker[1] .. ": " .. last(named, 6)
 				end
@@ -75,6 +61,37 @@ function M.run(path, content, done)
 		pcall(wraith.fs.remove, copy)
 		done(nil)
 	end
+end
+
+-- decode says what is wrong with a text as json, or nothing.
+local function decode(content)
+	local sound, problem = pcall(wraith.json.decode, content)
+	return not sound and "json: " .. tostring(problem):gsub("^.-:%d+: ", "") or nil
+end
+
+-- run checks content as the file at path would hold it and calls done with what is wrong, or with nothing when
+-- it is sound, the language has no checker here, or the check did not end in two seconds. a file that did not
+-- parse before the change either is not reported: it is in a dialect the checker does not read, or was broken
+-- already. id names the call the check is for.
+function M.run(path, content, before, id, done)
+	local extension = path:match("%.([%w]+)$")
+	extension = extension and extension:lower()
+	if extension == "json" then
+		local problem = decode(content)
+		return done(problem and not (before and decode(before)) and problem or nil)
+	end
+	local checker = extension and checkers[extension]
+	if not checker or not wraith.capabilities.process then
+		return done(nil)
+	end
+	examine(checker, extension, path, content, id, function(problem)
+		if not problem or not before then
+			return done(problem)
+		end
+		examine(checker, extension, path, before, id .. "-before", function(already)
+			done(not already and problem or nil)
+		end)
+	end)
 end
 
 return M
