@@ -12,9 +12,17 @@ quill ships with wraith and loads through Shroud. without it the assistant chang
 | `edit` | replaces `old_string` with `new_string` in a file. the text must stand in one place, unless `replace_all` is set |
 | `write` | creates a file, or replaces one whole, with `content` |
 
-all three are answered in place: no job, one row in the transcript, such as `read scan.go · lines 1-80 of 412` or `edit scan.go · +3 −1`. each call counts toward `execution.max_reads` for the turn. `za` on the row of a change opens its diff.
+all three are answered in place: no job, one row in the transcript, such as `read scan.go · lines 1-80 of 412` or `edit scan.go · +3 −1`. each call counts toward `execution.max_reads` for the turn. `za` on the row of a change opens its diff. `enter` on a completed change opens the file’s current text in your configured editor; on a change waiting in blocks mode it opens the proposed text.
 
 what happens to a change is wraith's to decide, by your mode: in `manual` you see the diff and apply it, open it in your editor to change it yourself, or reject it; in `auto` a change inside the working directory is made without a question, and one outside it, under `.git` or to wraith's configuration asks; `dangerous` asks for none. `/undo` gives the files of the assistant's last turn back what they held. wraith's [execution guide](https://github.com/erdajt/wraith/blob/main/docs/execution.md#changes-to-files) has the whole of it.
+
+## while the assistant writes
+
+on hosts with `wraith.capabilities.tool_previews`, each generating request names its path as it arrives. `write` shows the received content, and `edit` shows the old and new fragments side by side in fullscreen. those fragments are what the assistant has supplied, not a computed diff of the whole file. previewing never reads the named path or runs the tool.
+
+`enter` or a click on a generating row opens the internal fullscreen preview. vim motions, search, visual selection and yank work there; `:q` returns to the conversation. `alt+x` rejects the unfinished response, and `alt+r` stops it and focuses your draft so you can send revised instructions. these keys are configurable in wraith as `keys.preview_reject` and `keys.preview_revise`; `appearance.preview_lines` sets the inline tail height, with zero hiding it. a generating request is never opened in the external editor.
+
+older hosts without that capability still load the tools and use their usual argument display. the completed request follows the same validation and permission rules in either case.
 
 ## finding the text of an edit
 
@@ -42,7 +50,7 @@ nothing was changed: old_string matches 2 places in scan.go, at lines 12, 48. ad
 
 a reading and the reply to a change go through wraith like any tool's reply, so a private value of yours in a file is shown to the assistant as its reference, `wraith::NAME`, and an edit that names the reference finds the value.
 
-three places of wraith's own are neither read nor changed, by their path or through a link to it: the directory of your private values, `config.yaml`, which may hold a provider's key, and the directory of a chatgpt sign-in. every other file you can read, `read` reads, anywhere on the machine and without a question: a command would have to be approved to do the same, so keep that in mind where a file holds a secret that is not one of your variables.
+three places of wraith's own are neither read nor changed, by their path or through a link to it: the directory of your private values, `config.yaml`, which may hold a provider's key, and the directory of a chatgpt sign-in. other files are read locally before wraith asks whether to share them with the assistant. by default, manual and blocks mode ask and auto mode shares; `execution.auto_share` overrides that choice. allowing reads for the current turn skips further questions until that turn ends, and dangerous mode never asks. this applies outside the working directory too.
 
 after a change, when the language's own checker is installed, quill runs it on the file as it would stand and tells the assistant what it found, so a missing bracket is fixed in the next step and not three steps later. the change is still made: a file is often broken halfway through a larger change. a file that did not parse before the change either is not reported: it is written in a dialect the checker does not read, such as jsx in a `.js` file or comments in json, or was broken already.
 

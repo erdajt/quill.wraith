@@ -247,6 +247,7 @@ function M.setup(options)
 			.. "the text; the number and the tab are not part of the file. A long file is read in parts: the reply "
 			.. "says how many lines there are and which offset to ask for next. Use this in place of cat, head, "
 			.. "tail or sed -n.",
+		preview = capabilities.tool_previews and { subject = "/path" } or nil,
 		inline = true,
 		free_text = true,
 		parameters = {
@@ -358,6 +359,8 @@ function M.setup(options)
 			.. "text repeats, include a line or two around it. Set replace_all to change every place, as for a "
 			.. "rename. Use this for any change to a file that exists, in place of write, sed or a heredoc. The "
 			.. "user is shown the change as a diff and, depending on their mode, asked before it is made.",
+		preview = capabilities.tool_previews and { subject = "/path", text = "/new_string", before = "/old_string" }
+			or nil,
 		inline = true,
 		free_text = true,
 		parameters = {
@@ -464,6 +467,7 @@ function M.setup(options)
 			.. "a note that the rest stays as it is. A file that exists must have been read in this conversation "
 			.. "before it is replaced; to change part of one, use edit. Directories that are missing are made. "
 			.. "The user is shown the change as a diff and, depending on their mode, asked before it is made.",
+		preview = capabilities.tool_previews and { subject = "/path", text = "/content" } or nil,
 		inline = true,
 		free_text = true,
 		parameters = {
