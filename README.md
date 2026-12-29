@@ -12,7 +12,7 @@ quill ships with wraith and loads through Shroud. without it the assistant chang
 | `edit` | replaces `old_string` with `new_string` in a file. the text must stand in one place, unless `replace_all` is set |
 | `write` | creates a file, or replaces one whole, with `content` |
 
-all three are answered in place: no job, one row in the transcript, such as `read scan.go · lines 1-80 of 412` or `edit scan.go · +3 −1`. each call counts toward `execution.max_reads` for the turn. `za` on the row of a change opens its diff. `enter` on a completed change opens the file’s current text in your configured editor; on a change waiting in blocks mode it opens the proposed text.
+all three are answered in place: no job, one row in the transcript, such as `read scan.go · lines 1-80 of 412` or `edit scan.go · +3 −1`. each call counts toward `execution.tool_calls` for the turn. `za` on the row of a change opens its diff. `enter` on a completed change opens the file’s current text in your configured editor; on a change waiting in blocks mode it opens the proposed text.
 
 what happens to a change is wraith's to decide, by your mode: in `manual` you see the diff and apply it, open it in your editor to change it yourself, or reject it; in `auto` a change inside the working directory is made without a question, and one outside it, under `.git` or to wraith's configuration asks; `dangerous` asks for none. `/undo` gives the files of the assistant's last turn back what they held. wraith's [execution guide](https://github.com/erdajt/wraith/blob/main/docs/execution.md#changes-to-files) has the whole of it.
 
