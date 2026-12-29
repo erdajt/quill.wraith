@@ -46,6 +46,8 @@ nothing was changed: old_string matches 2 places in scan.go, at lines 12, 48. ad
 
 `edit` needs no reading first: the text it names either stands in the file or it does not. an edit of a file the assistant never read does not count as having read it.
 
+both leave a file alone that was saved, replaced or removed while they worked, for example during the syntax check, and tell the assistant to read it again.
+
 ## what the assistant is shown
 
 a reading and the reply to a change go through wraith like any tool's reply, so a private value of yours in a file is shown to the assistant as its reference, `wraith::NAME`, and an edit that names the reference finds the value.

@@ -87,13 +87,11 @@ end
 local secret =
 	"that is where wraith keeps what the user does not show an assistant: their private values, keys and sign-ins."
 
--- remember notes how a file stands now that the conversation has the whole of it in front of it. wrote is the
--- size of what a change of the conversation's own would leave there, should the user let it be made.
-local function remember(session, path, wrote)
-	local info = stat(path)
-	local there = info and info.exists
+-- remember notes how a file stood just before the conversation was given the whole of it. wrote is the size of what a
+-- change of the conversation's own would leave there, should the user let it be made.
+local function remember(session, path, info, wrote)
 	seen[session] = seen[session] or {}
-	seen[session][path] = { size = there and info.size, modified = there and info.modified_ms, wrote = wrote }
+	seen[session][path] = { size = info.size, modified = info.modified_ms, wrote = wrote }
 end
 
 -- known reports whether a file still stands as the conversation last had it: as it was read, or as the
@@ -113,7 +111,8 @@ local function known(session, path)
 	return false, "changed"
 end
 
--- load reads a whole file of text for a change. it returns nothing and why for one that cannot be changed here.
+-- load reads a whole file of text for a change, with how it stood and a token of that. it returns nothing and why for
+-- one that cannot be changed here.
 local function load(path, name)
 	local info, problem = stat(path)
 	if not info then
@@ -128,14 +127,14 @@ local function load(path, name)
 	if info.size > largest then
 		return nil, name .. " is larger than 1 mib: change it with a command."
 	end
-	local read, result = pcall(wraith.fs.read, path, { max_bytes = largest })
+	local read, result = pcall(wraith.fs.read, path, wraith.capabilities.file_tokens and { token = true } or nil)
 	if not read then
 		return nil, tostring(result)
 	end
 	if result.data:find("%z") then
 		return nil, name .. " is not text."
 	end
-	return result.data, nil, true
+	return { text = result.data, token = result.token, info = info }
 end
 
 -- numbered writes lines of a file with their numbers, each cut to what a line may take, until room runs out.
@@ -216,9 +215,11 @@ function M.setup(options)
 	end
 
 	-- propose ends a call with the file as it would be, for wraith to make of it what the mode says, and with
-	-- what a syntax check of it found. before is the file as it stands, when there is one. a conversation that
-	-- wrote the whole file, or had read it, has it in front of it afterwards as well.
-	local function propose(ctx, path, name, row, content, text, before)
+	-- what a syntax check of it found. file is the file the change was made from, when there is one: one that is not
+	-- like that any more is left alone. a conversation that wrote the whole file, or had read it, has it in front of
+	-- it afterwards as well.
+	local function propose(ctx, path, name, row, content, text, file)
+		local expect = capabilities.file_tokens and (file and file.token or "missing") or nil
 		local function hand(problem)
 			if problem then
 				text = text
@@ -227,16 +228,16 @@ function M.setup(options)
 			end
 			local session = ctx.data.session
 			if row == "write" or seen[session] and seen[session][path] then
-				remember(session, path, #content)
+				remember(session, path, file and file.info or {}, #content)
 			end
 			wraith.invocation.finish(ctx.invocation.id, {
 				text = text,
 				summary = row .. " " .. name,
-				change = { path = path, content = content },
+				change = { path = path, content = content, expect = expect },
 			})
 		end
 		if checks then
-			check.run(path, content, before, ctx.invocation.id, hand)
+			check.run(path, content, file and file.text, ctx.invocation.id, hand)
 		else
 			hand(nil)
 		end
@@ -327,7 +328,7 @@ function M.setup(options)
 			end
 			local lines = match.split(result.data)
 			if #lines == 0 then
-				remember(ctx.data.session, path)
+				remember(ctx.data.session, path, info)
 				return tell("read " .. name .. " · empty", name .. " is empty.")
 			end
 			local from = args.offset or 1
@@ -348,7 +349,7 @@ function M.setup(options)
 			if last < #lines then
 				head = head .. "; more follows: repeat the call with offset " .. (last + 1)
 			end
-			remember(ctx.data.session, path)
+			remember(ctx.data.session, path, info)
 			tell("read " .. name .. " · " .. span, head .. ":\n" .. text)
 		end,
 	})
@@ -395,14 +396,14 @@ function M.setup(options)
 			if args.old_string == args.new_string then
 				return refuse("no change", "old_string and new_string are the same.")
 			end
-			local before, problem, exists = load(path, name)
-			if not before then
+			local file, problem, exists = load(path, name)
+			if not file then
 				if exists == false then
 					return refuse("no such file", "there is no " .. name .. ". to create it, use write.")
 				end
 				return refuse("failed", problem)
 			end
-			local content, done = match.replace(before, args.old_string, args.new_string, args.replace_all == true)
+			local content, done = match.replace(file.text, args.old_string, args.new_string, args.replace_all == true)
 			if not content then
 				if done.kind == "many" then
 					local where = table.concat(done.lines, ", ", 1, math.min(#done.lines, 12))
@@ -420,7 +421,7 @@ function M.setup(options)
 							.. ". add the lines around the one you mean until it matches one place, or set replace_all to change them all."
 					)
 				end
-				local lines = match.split(before)
+				local lines = match.split(file.text)
 				if not done.from then
 					return refuse(
 						"not found",
@@ -458,7 +459,7 @@ function M.setup(options)
 				text = text .. " the file now reads, at lines " .. from .. "-" .. math.min(to, from + 39) .. ":\n"
 				text = text .. numbered(lines, from, math.min(to, from + 39), math.max(256, ctx.data.budget - 400))
 			end
-			propose(ctx, path, name, "edit", content, text, before)
+			propose(ctx, path, name, "edit", content, text, file)
 		end,
 	})
 
@@ -496,11 +497,11 @@ function M.setup(options)
 			if #args.content > largest then
 				return refuse("too large", "the content is larger than 1 mib.")
 			end
-			local before, problem, exists = load(path, name)
-			if not before and exists ~= false then
+			local file, problem, exists = load(path, name)
+			if not file and exists ~= false then
 				return refuse("failed", problem)
 			end
-			if exists then
+			if file then
 				local same, why = known(ctx.data.session, path)
 				if why == "unread" then
 					return refuse(
@@ -516,7 +517,7 @@ function M.setup(options)
 					)
 				end
 			end
-			local at, line = placeholder(args.content, before)
+			local at, line = placeholder(args.content, file and file.text)
 			if at then
 				return refuse(
 					"left text out",
@@ -528,8 +529,8 @@ function M.setup(options)
 				)
 			end
 			local lines = #match.split(args.content)
-			local text = (exists and "replaced " or "created ") .. name .. " with " .. count(lines, "line") .. "."
-			propose(ctx, path, name, "write", args.content, text, before)
+			local text = (file and "replaced " or "created ") .. name .. " with " .. count(lines, "line") .. "."
+			propose(ctx, path, name, "write", args.content, text, file)
 		end,
 	})
 end
