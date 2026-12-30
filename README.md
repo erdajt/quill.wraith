@@ -18,10 +18,10 @@ what happens to a change is for the approval package to decide, by your mode: in
 
 ## undo
 
-`/undo` gives the files of the assistant's last turn back what they held before, also those a command named as places it writes to, and says which:
+`/undo` puts the files of the assistant's last turn back as they were, also those a command named as places it writes to, and says which:
 
 ```
-scan.go holds what it held before the last turn · left alone, changed since: notes.txt
+scan.go is as it was before the last turn · left alone, changed since: notes.txt
 ```
 
 a file that changed again since is left alone. while a reply is written it waits for the reply; while a command runs or a call waits it says so and does nothing. a second `/undo` does not go back another turn. wraith keeps the files, puts them back and tells the assistant; quill asks for it and words the outcome, over `wraith.files.restore`.
@@ -41,7 +41,7 @@ an edit names the text it replaces. quill looks for it exactly as written. when 
 3. indentation: the text is indented differently from the file. the new text is given the file's indentation, level by level between tabs and spaces.
 4. curly quotes where the file has straight ones, or the other way round.
 
-the reply says when one of these was needed, so the assistant copies more carefully the next time. with `replace_all` every such place is changed. a file with windows line ends keeps them, whatever the assistant wrote. nothing is guessed: text that stands in two places changes nothing and the reply names the lines of each, and text that is nowhere changes nothing and the reply shows the lines of the file that come closest.
+the reply says when one of these was needed, so the assistant copies more carefully the next time. with `replace_all` every such place is changed. a file with windows line ends keeps them, whatever the assistant wrote. nothing is guessed: text that stands in two places changes nothing and the reply names the lines of each, and text that is nowhere changes nothing and the reply says at which lines the closest text is.
 
 ```
 nothing was changed: old_string matches 2 places in scan.go, at lines 12, 48. add the lines around the one you mean until it matches one place, or set replace_all to change them all.
@@ -52,7 +52,7 @@ nothing was changed: old_string matches 2 places in scan.go, at lines 12, 48. ad
 - a file that exists and that the assistant has not read in this conversation, or that is no longer as it last had it: as it was read, or as its own last change left it. it is told to read it first, or to use `edit`. after you changed its text in the editor before applying it, it reads the file again; an `edit` of a part does not count as reading the rest.
 - content in which a line stands for text that was left out, such as `// ... rest of the file ...`: a line of words that opens with an ellipsis, or a comment that opens with such words and ends with one. a spread, a variadic or a message that trails off is code and is written.
 
-`edit` needs no reading first: the text it names either stands in the file or it does not. when it does not, the assistant is told at which lines the closest text is, and is shown those lines only of a file it has read. an edit of a file the assistant never read does not count as having read it.
+`edit` needs no reading first: the text it names either stands in the file or it does not. when it does not, the assistant is told at which lines the closest text is, and is shown them only where a reading gave it those lines. an edit of a file the assistant never read does not count as having read it.
 
 both leave a file alone that was saved, replaced or removed while they worked, for example during the syntax check, and tell the assistant to read it again.
 

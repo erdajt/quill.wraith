@@ -120,11 +120,16 @@ end
 
 -- windows finds where the lines of a text follow each other in a file, comparing each line by a key.
 local function windows(file, lines, old, key)
-	local places = {}
+	local places, keys, wanted = {}, {}, {}
+	for index, each in ipairs(old) do
+		wanted[index] = key(each)
+	end
 	for _, at in ipairs(lines) do
 		local same = at + #old - 1 <= #file
 		for offset = 1, same and #old or 0 do
-			if key(file[at + offset - 1]) ~= key(old[offset]) then
+			local index = at + offset - 1
+			keys[index] = keys[index] or key(file[index])
+			if keys[index] ~= wanted[offset] then
 				same = false
 				break
 			end
@@ -275,7 +280,7 @@ function M.replace(text, old, new, all)
 	end
 	local lines = candidates(text, begins, wanted)
 	if #lines > 10000 then
-		return nil, { kind = "none" }
+		return nil, { kind = "common" }
 	end
 	for _, rung in ipairs(rungs) do
 		local places = windows(file, lines, wanted, rung.key)

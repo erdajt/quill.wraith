@@ -7,6 +7,8 @@ local check = require("quill.check")
 local M = {}
 
 local largest = 1048576
+-- spare is what a change says beside the text of its file.
+local spare = 16384
 local longest = 2000
 local seen = {}
 
@@ -62,23 +64,66 @@ end
 local secret =
 	"that is where wraith keeps what the user does not show an assistant: their private values, keys and sign-ins."
 
--- remember notes the hash of a file the conversation was given whole. made is that of what a change of the
--- conversation's own would leave there, should the user let it be made.
-local function remember(session, path, whole, made)
+-- joined puts lines that were handed over to those before them. nothing stands for all lines of a file.
+local function joined(spans, more)
+	if not spans or not more then
+		return nil
+	end
+	local all, out = {}, {}
+	for _, list in ipairs({ spans, more }) do
+		for _, span in ipairs(list) do
+			all[#all + 1] = { span[1], span[2] }
+		end
+	end
+	table.sort(all, function(one, other)
+		return one[1] < other[1]
+	end)
+	for _, span in ipairs(all) do
+		local last = out[#out]
+		if last and span[1] <= last[2] + 1 then
+			last[2] = math.max(last[2], span[2])
+		else
+			out[#out + 1] = span
+		end
+	end
+	return out
+end
+
+-- given reports whether all of some lines were handed over.
+local function given(spans, from, to)
+	for _, span in ipairs(spans or {}) do
+		if from >= span[1] and to <= span[2] then
+			return true
+		end
+	end
+	return not spans
+end
+
+-- remember notes the hash of a file the conversation read, and which of its lines it was given. made and left are those
+-- of what a change of the conversation's own would leave there, should the user let it be made.
+local function remember(session, path, state)
 	seen[session] = seen[session] or {}
-	seen[session][path] = { whole = whole, made = made }
+	local kept, spans = seen[session][path], state.spans
+	if spans and kept and state.whole == kept.whole then
+		spans = joined(kept.spans, spans)
+	elseif spans and kept and state.whole == kept.made then
+		spans = joined(kept.left, spans)
+	end
+	seen[session][path] = { whole = state.whole, spans = spans, made = state.made, left = state.left }
 end
 
 -- known reports whether a file still holds what the conversation last had of it: what was read, or what the
--- conversation's own change left there.
+-- conversation's own change left there. where it does, the lines it was given come with it.
 local function known(session, path, text)
 	local kept = seen[session] and seen[session][path]
 	if not kept then
 		return false, "unread"
 	end
 	local now = wraith.text.hash(text)
-	if now == kept.whole or now == kept.made then
-		return true
+	if now == kept.made then
+		return true, kept.left
+	elseif now == kept.whole then
+		return true, kept.spans
 	end
 	return false, "changed"
 end
@@ -204,9 +249,24 @@ function M.setup(options)
 	-- the file the change was made from, when there is one: one that is not like that any more is left alone. a
 	-- conversation that wrote the whole file, or knows how it stood, has it in front of it afterwards as well.
 	local function propose(ctx, path, row, content, state, file)
-		local had = file and known(ctx.data.session, path, file.text)
+		local had, spans
+		if file then
+			had, spans = known(ctx.data.session, path, file.text)
+		end
 		if row == "write" or had then
 			state.path, state.whole, state.made = path, file and wraith.text.hash(file.text), wraith.text.hash(content)
+			state.spans = had and spans or nil
+		end
+		if row == "edit" and state.spans then
+			state.left = {}
+			for _, span in ipairs(spans) do
+				if span[1] < state.line then
+					state.left[#state.left + 1] = { span[1], math.min(span[2], state.line - 1) }
+				end
+			end
+		end
+		if #content + #(state.excerpt or "") > largest - spare then
+			state.excerpt = nil
 		end
 		local function hand(problem)
 			state.problem = problem
@@ -227,7 +287,7 @@ function M.setup(options)
 	local function answer(ctx)
 		local state, change = ctx.data.state, ctx.data.change
 		if state.whole or state.made then
-			remember(ctx.data.session, state.path, state.whole, state.made)
+			remember(ctx.data.session, state.path, state)
 		end
 		local text, row = state.text, state.row
 		if change then
@@ -260,10 +320,8 @@ function M.setup(options)
 				"nothing undone · changed since the assistant wrote them: " .. table.concat(left, ", ")
 			)
 		end
-		local text = (#back == 1 and back[1] .. " holds" or #back .. " files hold")
-			.. " what "
-			.. (#back == 1 and "it" or "they")
-			.. " held before the last turn"
+		local text = (#back == 1 and back[1] .. " is as it was" or #back .. " files are as they were")
+			.. " before the last turn"
 		if #left > 0 then
 			text = text .. " · left alone, changed since: " .. table.concat(left, ", ")
 		end
@@ -271,7 +329,7 @@ function M.setup(options)
 	end
 	wraith.commands.create("undo", function()
 		wraith.files.restore({}, undone)
-	end, "give the files the assistant changed in its last turn back what they held before", { scope = "shown" })
+	end, "put the files the assistant changed in its last turn back as they were", { scope = "shown" })
 
 	wraith.tools.register("read", {
 		description = "Read a file of the user's, or list a directory. Each line comes as its number, a tab and "
@@ -312,11 +370,11 @@ function M.setup(options)
 				return refused(ctx, "read " .. name .. " · refused", "not read: " .. secret)
 			end
 			-- tell ends the look with what it found of the file, which is what the assistant is given. whole is the
-			-- hash of the file when that is a reading of it.
-			local function tell(row, text, whole)
+			-- hash of the file when that is a reading of it, and spans which of its lines when it is not all of them.
+			local function tell(row, text, whole, spans)
 				wraith.invocation.finish(ctx.invocation.id, {
 					details = { kind = "read", path = path, text = text },
-					state = { row = row, text = text, path = path, whole = whole },
+					state = { row = row, text = text, path = path, whole = whole, spans = spans },
 				})
 			end
 			local info, problem = stat(path)
@@ -383,7 +441,14 @@ function M.setup(options)
 			if last < #lines then
 				head = head .. "; more follows: repeat the call with offset " .. (last + 1)
 			end
-			tell("read " .. name .. " · " .. span, head .. ":\n" .. text, wraith.text.hash(result.data))
+			local all = from == 1 and last == #lines
+			local whole = wraith.text.hash(result.data)
+			tell(
+				"read " .. name .. (all and "" or " · " .. span),
+				head .. ":\n" .. text,
+				whole,
+				not all and { { from, last } } or nil
+			)
 		end,
 	})
 
@@ -456,6 +521,15 @@ function M.setup(options)
 					)
 				end
 				local lines = match.split(file.text)
+				if done.kind == "common" then
+					return refuse(
+						"too common",
+						"old_string is not in "
+							.. name
+							.. " exactly as you wrote it, and its longest line stands there too often to look for it "
+							.. "written another way. copy old_string exactly, or add a line that stands there only a few times."
+					)
+				end
 				if not done.from then
 					return refuse(
 						"not found",
@@ -470,15 +544,21 @@ function M.setup(options)
 					.. done.from
 					.. "-"
 					.. done.to
-				if not known(ctx.data.session, path, file.text) then
-					return refuse("not found", close .. ". read the file and copy old_string from it.")
+				local had, spans = known(ctx.data.session, path, file.text)
+				if not had or not given(spans, done.from, done.to) then
+					return refuse("not found", close .. ". read those lines and copy old_string from them.")
 				end
 				local from, to = math.max(1, done.from - 1), math.min(#lines, done.to + 1)
+				from = given(spans, from, done.to) and from or done.from
+				to = given(spans, from, to) and to or done.to
 				local near = numbered(lines, from, to, math.max(256, ctx.data.budget - 400))
 				return refuse("not found", close .. "; copy old_string from it:\n" .. near)
 			end
-			if #content > largest then
-				return refuse("too large", name .. " would be larger than 1 mib.")
+			if #content > largest - spare then
+				return refuse(
+					"too large",
+					name .. " would be larger than what can be changed at once, a little under 1 mib."
+				)
 			end
 
 			local lines = match.split(content)
@@ -494,7 +574,8 @@ function M.setup(options)
 				excerpt = " the file now reads, at lines " .. from .. "-" .. to .. ":\n"
 				excerpt = excerpt .. numbered(lines, from, to, math.max(256, ctx.data.budget - 400))
 			end
-			propose(ctx, path, "edit", content, { row = "edit " .. name, text = text, excerpt = excerpt }, file)
+			local state = { row = "edit " .. name, text = text, excerpt = excerpt, line = done.line }
+			propose(ctx, path, "edit", content, state, file)
 		end,
 	})
 
