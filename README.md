@@ -2,7 +2,7 @@
 
 the assistant's hands on your files: `read`, `edit` and `write`. quill looks at the file before anybody is asked, so a question shows the text the assistant would get, or the diff of the change. it asks nothing itself: that is what [approval.wraith](https://github.com/erdajt/approval.wraith) does, by your mode. a change is never written by quill: it works out the file as it would be, and wraith writes exactly that once it is allowed and can undo it.
 
-quill ships with wraith and loads through Shroud. without it the assistant changes files the way it did before, with `sed`, heredocs and redirects in commands.
+quill ships with wraith and loads through Shroud. without it the assistant changes files with `sed`, heredocs and redirects in commands, and there is no `/undo`.
 
 ## the tools
 
@@ -14,7 +14,17 @@ quill ships with wraith and loads through Shroud. without it the assistant chang
 
 all three are answered in place: no job, one row in the transcript, such as `read scan.go · lines 1-80 of 412` or `edit scan.go · +3 −1`. each call counts toward `execution.tool_calls` for the turn. `za` on the row of a change opens its diff. `enter` on a completed change opens the file’s current text in your configured editor; on a change waiting in blocks mode it opens the proposed text.
 
-what happens to a change is for the approval package to decide, by your mode: in `manual` you see the diff and apply it, open it in your editor to change it yourself, or reject it; in `auto` a change inside the working directory is made without a question, and one outside it, under `.git` or to wraith's configuration asks; `dangerous` asks for none. `/undo` gives the files of the assistant's last turn back what they held. without an approval package every reading and every change goes ahead.
+what happens to a change is for the approval package to decide, by your mode: in `manual` you see the diff and apply it, open it in your editor to change it yourself, or reject it; in `auto` a change inside the working directory is made without a question, and one outside it, under `.git` or to wraith's configuration asks; `dangerous` asks for none. without an approval package every reading and every change goes ahead.
+
+## undo
+
+`/undo` gives the files of the assistant's last turn back what they held before, also those a command named as places it writes to, and says which:
+
+```
+scan.go holds what it held before the last turn · left alone, changed since: notes.txt
+```
+
+a file that changed again since is left alone. while a reply is written it waits for the reply; while a command runs or a call waits it says so and does nothing. a second `/undo` does not go back another turn. wraith keeps the files, puts them back and tells the assistant; quill asks for it and words the outcome, over `wraith.files.restore`.
 
 ## while the assistant writes
 
@@ -94,7 +104,7 @@ require("shroud").setup({
 })
 ```
 
-an unknown option stops the package from loading, with a message that names it. requires wraith host api 2 with `wraith.capabilities.tool_change` and `filesystem`; the checkers also need `process`.
+an unknown option stops the package from loading, with a message that names it. requires wraith host api 2 with `wraith.capabilities.tool_change_counts`, `files_restore`, `text_hash` and `filesystem`; the checkers also need `process`.
 
 ## development
 
@@ -104,6 +114,6 @@ format lua with [stylua](https://github.com/JohnnyMorganz/StyLua) 2.6.0 using th
 stylua --check --verify lua
 ```
 
-wraith's integration tests drive the pinned commit of this package through the host: readings whole and in parts, edits that match exactly, by a forgiven difference, twice and not at all, windows line ends, the refusals of `write`, wraith's private places, a private value kept as its reference, and the syntax check.
+wraith's integration tests drive the pinned commit of this package through the host: readings whole and in parts, edits that match exactly, by a forgiven difference, twice and not at all, windows line ends, the refusals of `write`, wraith's private places, `/undo` with each of its outcomes, a private value kept as its reference, and the syntax check.
 
 licensed under [gnu gpl v3](LICENSE).

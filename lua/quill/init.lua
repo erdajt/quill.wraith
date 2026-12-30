@@ -87,31 +87,28 @@ end
 local secret =
 	"that is where wraith keeps what the user does not show an assistant: their private values, keys and sign-ins."
 
--- remember notes how a file stood just before the conversation was given the whole of it. wrote is the size of what a
--- change of the conversation's own would leave there, should the user let it be made.
-local function remember(session, path, info, wrote)
+-- remember notes the hash of a file the conversation was given whole. made is that of what a change of the
+-- conversation's own would leave there, should the user let it be made.
+local function remember(session, path, whole, made)
 	seen[session] = seen[session] or {}
-	seen[session][path] = { size = info.size, modified = info.modified_ms, wrote = wrote }
+	seen[session][path] = { whole = whole, made = made }
 end
 
--- known reports whether a file still stands as the conversation last had it: as it was read, or as the
--- conversation's own change left it.
-local function known(session, path)
-	local kept, info = seen[session] and seen[session][path], stat(path)
+-- known reports whether a file still holds what the conversation last had of it: what was read, or what the
+-- conversation's own change left there.
+local function known(session, path, text)
+	local kept = seen[session] and seen[session][path]
 	if not kept then
 		return false, "unread"
 	end
-	if
-		info
-		and info.exists
-		and (info.size == kept.wrote or info.size == kept.size and info.modified_ms == kept.modified)
-	then
+	local now = wraith.text.hash(text)
+	if now == kept.whole or now == kept.made then
 		return true
 	end
 	return false, "changed"
 end
 
--- load reads a whole file of text for a change, with how it stood and a token of that. it returns nothing and why for
+-- load reads a whole file of text for a change, with a token of how it stood. it returns nothing and why for
 -- one that cannot be changed here.
 local function load(path, name)
 	local info, problem = stat(path)
@@ -134,7 +131,7 @@ local function load(path, name)
 	if result.data:find("%z") then
 		return nil, name .. " is not text."
 	end
-	return { text = result.data, token = result.token, info = info }
+	return { text = result.data, token = result.token }
 end
 
 -- numbered writes lines of a file with their numbers, each cut to what a line may take, until room runs out.
@@ -204,8 +201,8 @@ function M.setup(options)
 	assert(options.check == nil or type(options.check) == "boolean", "quill check is true or false")
 	local checks = options.check ~= false
 	assert(
-		wraith.capabilities.tool_change and wraith.capabilities.filesystem,
-		"quill needs a wraith that knows a tool's change to a file before anybody is asked about it"
+		wraith.capabilities.tool_change_counts and wraith.capabilities.files_restore and wraith.capabilities.text_hash,
+		"quill needs a wraith that writes a tool's change to a file, says what it did and can put it back"
 	)
 
 	-- refused ends the look at a call that does nothing: nobody is asked about it, and the assistant is told why.
@@ -219,7 +216,7 @@ function M.setup(options)
 	local function propose(ctx, path, row, content, state, file)
 		local had = seen[ctx.data.session] and seen[ctx.data.session][path]
 		if row == "write" or had then
-			state.path, state.info, state.size = path, file and file.info or {}, #content
+			state.path, state.whole, state.made = path, file and wraith.text.hash(file.text), wraith.text.hash(content)
 		end
 		local function hand(problem)
 			state.problem = problem
@@ -236,21 +233,55 @@ function M.setup(options)
 	end
 
 	-- answer tells the assistant what was found before the call was allowed. the lines around a change give way to what
-	-- the syntax check says when there is no room for both.
+	-- the syntax check says when there is no room for both, and both to the user's own text.
 	local function answer(ctx)
-		local state = ctx.data.state
-		if state.info then
-			remember(ctx.data.session, state.path, state.info, state.size)
+		local state, change = ctx.data.state, ctx.data.change
+		if state.whole or state.made then
+			remember(ctx.data.session, state.path, state.whole, state.made)
 		end
-		local text = state.text
+		local text, row = state.text, state.row
+		if change then
+			row = row .. " · +" .. change.added .. " −" .. change.removed
+		end
+		if change and change.edited then
+			text = text .. " it does not hold exactly what you wrote: read it before you change it again."
+			state.excerpt, state.problem = nil, nil
+		end
 		local problem = state.problem
 				and "\nthe file does not parse as it would now stand; fix it with another change:\n" .. state.problem
 			or ""
 		if state.excerpt and #text + #state.excerpt + #problem <= ctx.data.budget then
 			text = text .. state.excerpt
 		end
-		wraith.invocation.finish(ctx.invocation.id, { text = text .. problem, summary = state.row })
+		wraith.invocation.finish(ctx.invocation.id, { text = text .. problem, summary = row })
 	end
+
+	-- undone says what became of the files. the assistant is told by wraith, which put them back.
+	local function undone(ctx)
+		if not ctx.data.ok then
+			return wraith.notify(ctx.data.error.message)
+		end
+		local back, left = ctx.data.result.back, ctx.data.result.left
+		if #back == 0 and #left == 0 then
+			return wraith.notify("nothing is left to undo in the last turn that changed files")
+		end
+		if #back == 0 then
+			return wraith.notify(
+				"nothing undone · changed since the assistant wrote them: " .. table.concat(left, ", ")
+			)
+		end
+		local text = (#back == 1 and back[1] .. " holds" or #back .. " files hold")
+			.. " what "
+			.. (#back == 1 and "it" or "they")
+			.. " held before the last turn"
+		if #left > 0 then
+			text = text .. " · left alone, changed since: " .. table.concat(left, ", ")
+		end
+		wraith.notify(text)
+	end
+	wraith.commands.create("undo", function()
+		wraith.files.restore({}, undone)
+	end, "give the files the assistant changed in its last turn back what they held before", { scope = "shown" })
 
 	wraith.tools.register("read", {
 		description = "Read a file of the user's, or list a directory. Each line comes as its number, a tab and "
@@ -290,12 +321,12 @@ function M.setup(options)
 			if private(path) then
 				return refused(ctx, "read " .. name .. " · refused", "not read: " .. secret)
 			end
-			-- tell ends the look with what it found of the file, which is what the assistant is given. whole is how the
-			-- file stood when that is a reading of it.
+			-- tell ends the look with what it found of the file, which is what the assistant is given. whole is the
+			-- hash of the file when that is a reading of it.
 			local function tell(row, text, whole)
 				wraith.invocation.finish(ctx.invocation.id, {
 					details = { kind = "read", path = path, text = text },
-					state = { row = row, text = text, path = path, info = whole },
+					state = { row = row, text = text, path = path, whole = whole },
 				})
 			end
 			local info, problem = stat(path)
@@ -342,7 +373,7 @@ function M.setup(options)
 			end
 			local lines = match.split(result.data)
 			if #lines == 0 then
-				return tell("read " .. name .. " · empty", name .. " is empty.", info)
+				return tell("read " .. name .. " · empty", name .. " is empty.", wraith.text.hash(result.data))
 			end
 			local from = args.offset or 1
 			if from < 0 then
@@ -362,7 +393,7 @@ function M.setup(options)
 			if last < #lines then
 				head = head .. "; more follows: repeat the call with offset " .. (last + 1)
 			end
-			tell("read " .. name .. " · " .. span, head .. ":\n" .. text, info)
+			tell("read " .. name .. " · " .. span, head .. ":\n" .. text, wraith.text.hash(result.data))
 		end,
 	})
 
@@ -519,7 +550,7 @@ function M.setup(options)
 				return refuse("failed", problem)
 			end
 			if file then
-				local same, why = known(ctx.data.session, path)
+				local same, why = known(ctx.data.session, path, file.text)
 				if why == "unread" then
 					return refuse(
 						"not read yet",
