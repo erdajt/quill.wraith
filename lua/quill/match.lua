@@ -29,7 +29,8 @@ local function split(text)
 	local lines, starts, from = {}, {}, 1
 	while from <= #text do
 		local stop = text:find("\n", from, true)
-		lines[#lines + 1] = (text:sub(from, (stop or #text + 1) - 1):gsub("\r$", ""))
+		local last = (stop or #text + 1) - 1
+		lines[#lines + 1] = text:sub(from, text:byte(last) == 13 and last >= from and last - 1 or last)
 		starts[#starts + 1] = from
 		from = (stop or #text) + 1
 	end
