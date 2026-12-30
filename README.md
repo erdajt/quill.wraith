@@ -49,7 +49,7 @@ nothing was changed: old_string matches 2 places in scan.go, at lines 12, 48. ad
 
 ## what write refuses
 
-- a file that exists and that the assistant has not read in this conversation, or that is no longer as it last had it: as it was read, or as its own last change left it. it is told to read it first, or to use `edit`. after `/undo`, or after you changed its text in the editor before applying it, it reads the file again.
+- a file that exists and that the assistant has not read in this conversation, or that is no longer as it last had it: as it was read, or as its own last change left it. it is told to read it first, or to use `edit`. after you changed its text in the editor before applying it, it reads the file again; an `edit` of a part does not count as reading the rest.
 - content in which a line stands for text that was left out, such as `// ... rest of the file ...`: a line of words that opens with an ellipsis, or a comment that opens with such words and ends with one. a spread, a variadic or a message that trails off is code and is written.
 
 `edit` needs no reading first: the text it names either stands in the file or it does not. an edit of a file the assistant never read does not count as having read it.

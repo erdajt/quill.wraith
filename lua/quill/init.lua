@@ -212,9 +212,9 @@ function M.setup(options)
 
 	-- propose ends the look at a change with the file as it would be, and with what a syntax check of it found. file is
 	-- the file the change was made from, when there is one: one that is not like that any more is left alone. a
-	-- conversation that wrote the whole file, or had read it, has it in front of it afterwards as well.
+	-- conversation that wrote the whole file, or knows how it stood, has it in front of it afterwards as well.
 	local function propose(ctx, path, row, content, state, file)
-		local had = seen[ctx.data.session] and seen[ctx.data.session][path]
+		local had = file and known(ctx.data.session, path, file.text)
 		if row == "write" or had then
 			state.path, state.whole, state.made = path, file and wraith.text.hash(file.text), wraith.text.hash(content)
 		end
