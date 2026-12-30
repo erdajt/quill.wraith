@@ -114,6 +114,6 @@ format lua with [stylua](https://github.com/JohnnyMorganz/StyLua) 2.6.0 using th
 stylua --check --verify lua
 ```
 
-wraith's integration tests drive the pinned commit of this package through the host: readings whole and in parts, edits that match exactly, by a forgiven difference, twice and not at all, windows line ends, the refusals of `write`, wraith's private places, `/undo` with each of its outcomes, a private value kept as its reference, and the syntax check.
+wraith's integration tests drive the pinned commit of this package through the host: readings whole and in parts, edits that match exactly, by a forgiven difference, twice and not at all, windows line ends, the refusals of `write`, wraith's private places, `/undo` with each of its outcomes, a private value kept as its reference, and the syntax check. set `WRAITH_QUILL_SOURCE` to a checkout and run `go test ./internal/ui` in wraith's repository to test that instead of the pinned commit.
 
 licensed under [gnu gpl v3](LICENSE).
