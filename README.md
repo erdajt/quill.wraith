@@ -52,7 +52,7 @@ nothing was changed: old_string matches 2 places in scan.go, at lines 12, 48. ad
 - a file that exists and that the assistant has not read in this conversation, or that is no longer as it last had it: as it was read, or as its own last change left it. it is told to read it first, or to use `edit`. after you changed its text in the editor before applying it, it reads the file again; an `edit` of a part does not count as reading the rest.
 - content in which a line stands for text that was left out, such as `// ... rest of the file ...`: a line of words that opens with an ellipsis, or a comment that opens with such words and ends with one. a spread, a variadic or a message that trails off is code and is written.
 
-`edit` needs no reading first: the text it names either stands in the file or it does not. an edit of a file the assistant never read does not count as having read it.
+`edit` needs no reading first: the text it names either stands in the file or it does not. when it does not, the assistant is told at which lines the closest text is, and is shown those lines only of a file it has read. an edit of a file the assistant never read does not count as having read it.
 
 both leave a file alone that was saved, replaced or removed while they worked, for example during the syntax check, and tell the assistant to read it again.
 
@@ -60,7 +60,7 @@ both leave a file alone that was saved, replaced or removed while they worked, f
 
 a reading and the reply to a change go through wraith like any tool's reply, so a private value of yours in a file is shown to the assistant as its reference, `wraith::NAME`, and an edit that names the reference finds the value.
 
-three places of wraith's own are neither read nor changed, by their path or through a link to it: the directory of your private values, `config.yaml`, which may hold a provider's key, and the directory of a chatgpt sign-in. other files are read locally before you are asked whether the assistant gets them, outside the working directory too. the question shows what it would get, and that is what it gets, also when the file changes while the question waits. when to ask is a setting of the approval package, `packages.approval.share`.
+three places of wraith's own are neither read nor changed, by their path or through a link to it: the directory of your private values, `config.yaml` with its earlier copies, which may hold a provider's key, and the directory of a chatgpt sign-in. other files are read locally before you are asked whether the assistant gets them, outside the working directory too. the question shows what it would get, and that is what it gets, also when the file changes while the question waits. when to ask is a setting of the approval package, `packages.approval.share`.
 
 after a change, when the language's own checker is installed, quill runs it on the file as it would stand and tells the assistant what it found, so a missing bracket is fixed in the next step and not three steps later. the change is still made: a file is often broken halfway through a larger change. a file that did not parse before the change either is not reported: it is written in a dialect the checker does not read, such as jsx in a `.js` file or comments in json, or was broken already.
 
@@ -78,7 +78,7 @@ a check that takes more than two seconds is dropped.
 
 ## limits
 
-- a file of up to 1 mib is changed; a larger one is left to a command. up to 4 mib is read, in parts.
+- a file of a little under 1 mib is changed; a larger one is left to a command. up to 4 mib is read, in parts.
 - a line longer than 2,000 bytes is cut in a reading, and the reading says so.
 - a file that holds a nul byte is not text and is neither read nor changed. neither is anything that is not a file: a pipe, a device.
 - the arguments of one call are limited by wraith to 256 kib, so that is the most `write` takes at once.

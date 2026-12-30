@@ -12,7 +12,7 @@ local seen = {}
 
 -- absolute resolves a path the assistant gave against the conversation's directory, without `.` and `..`.
 local function absolute(path, directory)
-	path = path:gsub("^%s+", ""):gsub("%s+$", "")
+	path = path:gsub("^%s+", ""):reverse():gsub("^%s+", ""):reverse()
 	local home = os.getenv("HOME")
 	if home and (path == "~" or path:sub(1, 2) == "~/") then
 		path = home .. path:sub(2)
@@ -53,35 +53,10 @@ local function stat(path)
 	return info
 end
 
--- real is a path with the links on the way to it followed, as far as the path exists.
-local function real(path)
-	local rest = ""
-	while path ~= "" do
-		local info = stat(path)
-		if info and info.exists then
-			return (info.resolved or path) .. rest
-		end
-		local parent, name = path:match("^(.*)/([^/]*)$")
-		if not parent then
-			break
-		end
-		path, rest = parent, "/" .. name .. rest
-	end
-	return rest
-end
-
 -- private reports a path where wraith keeps what the user does not show the assistant: the values of their
 -- variables, the settings that hold a provider's key and a sign-in. a link to such a place is one too.
 local function private(path)
-	local config, data = wraith.paths.stdpath("config"), wraith.paths.stdpath("data")
-	path = real(path)
-	for _, kept in ipairs({ config .. "/variables", config .. "/config.yaml", data .. "/chatgpt" }) do
-		kept = real(kept)
-		if path == kept or path:sub(1, #kept + 1) == kept .. "/" then
-			return true
-		end
-	end
-	return false
+	return wraith.paths.secret(path) == "in"
 end
 
 local secret =
@@ -164,9 +139,21 @@ local opening = { "rest of", "the rest", "existing", "remaining", "previous", "u
 -- it is a line of words and not of code: one that opens with an ellipsis and a space, or a comment that opens
 -- with such words and ends with an ellipsis. a spread, a variadic or a message that trails off is neither.
 local function placeholder(content, before)
-	local number = 0
-	for line in (content .. "\n"):gmatch("(.-)\n") do
-		number = number + 1
+	local lines, starts = match.split(content)
+	local dotted, numbers = {}, {}
+	for _, dots in ipairs({ "...", "…" }) do
+		for _, at in ipairs(match.found(content, dots)) do
+			local number = match.line(starts, at)
+			if not dotted[number] and #lines[number] <= 120 then
+				dotted[number] = true
+				numbers[#numbers + 1] = number
+			end
+		end
+	end
+	table.sort(numbers)
+
+	for _, number in ipairs(numbers) do
+		local line = lines[number]
 		local body, comment = line:gsub("^%s+", ""):gsub("%s+$", ""), false
 		for _, leader in ipairs(leaders) do
 			if body:sub(1, #leader) == leader then
@@ -183,7 +170,7 @@ local function placeholder(content, before)
 				closes = closes or body:sub(1, #word) == word
 			end
 		end
-		if #line <= 120 and (opens or closes) and not body:find('[={%["]') then
+		if (opens or closes) and not body:find('[={%["]') then
 			for _, word in ipairs(leftOut) do
 				if body:find(word, 1, true) and not (before and before:find(line, 1, true)) then
 					return number, (line:gsub("^%s+", ""))
@@ -200,9 +187,12 @@ function M.setup(options)
 	end
 	assert(options.check == nil or type(options.check) == "boolean", "quill check is true or false")
 	local checks = options.check ~= false
+	check.clear()
 	assert(
-		wraith.capabilities.tool_change_counts and wraith.capabilities.files_restore and wraith.capabilities.text_hash,
-		"quill needs a wraith that writes a tool's change to a file, says what it did and can put it back"
+		wraith.capabilities.tool_change_counts
+			and wraith.capabilities.files_restore
+			and wraith.capabilities.paths_secret,
+		"quill needs a wraith that writes a tool's change to a file, says what it did, can put it back and knows what it keeps to itself"
 	)
 
 	-- refused ends the look at a call that does nothing: nobody is asked about it, and the assistant is told why.
@@ -474,19 +464,18 @@ function M.setup(options)
 							.. ", and nothing in it comes close. read the file and copy the text from it."
 					)
 				end
+				local close = "old_string is not in "
+					.. name
+					.. " as you wrote it. the closest text is at lines "
+					.. done.from
+					.. "-"
+					.. done.to
+				if not known(ctx.data.session, path, file.text) then
+					return refuse("not found", close .. ". read the file and copy old_string from it.")
+				end
 				local from, to = math.max(1, done.from - 1), math.min(#lines, done.to + 1)
 				local near = numbered(lines, from, to, math.max(256, ctx.data.budget - 400))
-				return refuse(
-					"not found",
-					"old_string is not in "
-						.. name
-						.. " as you wrote it. the closest text is at lines "
-						.. done.from
-						.. "-"
-						.. done.to
-						.. "; copy old_string from it:\n"
-						.. near
-				)
+				return refuse("not found", close .. "; copy old_string from it:\n" .. near)
 			end
 			if #content > largest then
 				return refuse("too large", name .. " would be larger than 1 mib.")

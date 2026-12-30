@@ -5,7 +5,7 @@ local M = {}
 local parse = "import ast,sys; ast.parse(open(sys.argv[1], encoding='utf-8').read(), sys.argv[1])"
 local checkers = {
 	go = { "gofmt", "-e", "-l" },
-	py = { "python3", "-c", parse },
+	py = { "python3", "-I", "-c", parse },
 	sh = { "bash", "-n" },
 	bash = { "bash", "-n" },
 	zsh = { "zsh", "-n" },
@@ -15,6 +15,15 @@ local checkers = {
 	rb = { "ruby", "-c" },
 	lua = { "luac", "-p" },
 }
+
+local function folder()
+	return wraith.paths.stdpath("cache") .. "/quill"
+end
+
+-- clear removes the copies of checks that wraith did not live to end.
+function M.clear()
+	pcall(wraith.fs.remove, folder(), { recursive = true })
+end
 
 -- last keeps the end of what a checker said, where the fault is named.
 local function last(text, most)
@@ -26,9 +35,10 @@ local function last(text, most)
 end
 
 -- examine checks one text as the file at path would hold it and calls done with what the checker said is wrong,
--- or with nothing. the checker reads a copy named after the call, so two checks never share one.
+-- or with nothing. the checker reads a copy named after the call, so two checks never share one, and runs beside it: in
+-- the user's directory it might load what lies there.
 local function examine(checker, extension, path, content, name, done)
-	local directory = wraith.paths.stdpath("cache") .. "/quill"
+	local directory = folder()
 	local copy = directory .. "/check-" .. name:gsub("[^%w%-]", "") .. "." .. extension
 	local argv = {}
 	for index, word in ipairs(checker) do
@@ -38,24 +48,27 @@ local function examine(checker, extension, path, content, name, done)
 	local started = pcall(function()
 		wraith.fs.mkdir(directory, { parents = true })
 		wraith.fs.write(copy, content, { overwrite = true })
-		wraith.process.start({ argv = argv, timeout_ms = 2000, max_output_bytes = 16384 }, function(ctx)
-			if not ctx.resource.final then
-				return
-			end
-			local said
-			local result = ctx.data.result
-			if type(result) == "table" and type(result.exit_code) == "number" and result.exit_code > 0 then
-				local read, page = pcall(wraith.process.output, ctx.resource.id, { stream = "stderr" })
-				local text = read and page.data or ""
-				if text ~= "" then
-					local named = text:gsub(copy:gsub("%p", "%%%0"), (path:gsub("%%", "%%%%")))
-					said = checker[1] .. ": " .. last(named, 6)
+		wraith.process.start(
+			{ argv = argv, cwd = directory, timeout_ms = 2000, max_output_bytes = 16384 },
+			function(ctx)
+				if not ctx.resource.final then
+					return
 				end
+				local said
+				local result = ctx.data.result
+				if type(result) == "table" and type(result.exit_code) == "number" and result.exit_code > 0 then
+					local read, page = pcall(wraith.process.output, ctx.resource.id, { stream = "stderr" })
+					local text = read and page.data or ""
+					if text ~= "" then
+						local named = text:gsub(copy:gsub("%p", "%%%0"), (path:gsub("%%", "%%%%")))
+						said = checker[1] .. ": " .. last(named, 6)
+					end
+				end
+				pcall(wraith.resource.release, ctx.resource.id)
+				pcall(wraith.fs.remove, copy)
+				done(said)
 			end
-			pcall(wraith.resource.release, ctx.resource.id)
-			pcall(wraith.fs.remove, copy)
-			done(said)
-		end)
+		)
 	end)
 	if not started then
 		pcall(wraith.fs.remove, copy)
