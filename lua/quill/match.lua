@@ -235,11 +235,10 @@ local rungs = {
 	},
 }
 
--- replace puts new in place of old in a text. it returns the new text and what was done: how many places, the
--- line the first one starts on, and how the text was found when not exactly. when it cannot, it returns nothing
--- and why: `many` with the lines of every place, or `none` with the lines that come closest.
--- a file with windows line ends keeps them: a reading shows none, so the assistant writes none. places found
--- by a forgiven difference are replaced from the last to the first, and one that runs into the next is left.
+-- replace puts new in place of old in a text. it returns the new text and what was done: how many places, the line the
+-- first one starts on, and how the text was found when not exactly. when it cannot, it returns nothing and why: `many`
+-- with the lines of every place, `common` for text too frequent to look for, or `none` with the lines that come closest.
+-- a file with windows line ends keeps them. where two places run into each other the first is left.
 function M.replace(text, old, new, all)
 	local crlf = text:find("\r\n", 1, true) ~= nil
 	local function ends(piece)
