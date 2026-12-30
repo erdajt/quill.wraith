@@ -1,6 +1,6 @@
--- quill gives the assistant three tools for the user's files: read, edit and write. reading is answered at
--- once. a change is never written here: the tool works out the file as it would be and hands it to wraith,
--- which shows the user the diff, asks whoever the mode says must be asked, writes it and can undo it.
+-- quill gives the assistant three tools for the user's files: read, edit and write. each looks at the file before
+-- anybody is asked about the call, so what the user decides on is what the assistant is told. a change is never
+-- written here: quill works out the file as it would be, and wraith writes it once it is allowed and can undo it.
 local match = require("quill.match")
 local check = require("quill.check")
 
@@ -127,7 +127,7 @@ local function load(path, name)
 	if info.size > largest then
 		return nil, name .. " is larger than 1 mib: change it with a command."
 	end
-	local read, result = pcall(wraith.fs.read, path, wraith.capabilities.file_tokens and { token = true } or nil)
+	local read, result = pcall(wraith.fs.read, path, { token = true })
 	if not read then
 		return nil, tostring(result)
 	end
@@ -203,37 +203,29 @@ function M.setup(options)
 	end
 	assert(options.check == nil or type(options.check) == "boolean", "quill check is true or false")
 	local checks = options.check ~= false
-	local capabilities = wraith.capabilities
 	assert(
-		capabilities.tool_inline and capabilities.tool_changes and capabilities.filesystem,
-		"quill needs a wraith that makes a tool's change to a file itself"
+		wraith.capabilities.tool_change and wraith.capabilities.filesystem,
+		"quill needs a wraith that knows a tool's change to a file before anybody is asked about it"
 	)
 
-	-- answer ends a call with words for the assistant and the line its row shows.
-	local function answer(ctx, row, text)
-		wraith.invocation.finish(ctx.invocation.id, { text = text, summary = row })
+	-- refused ends the look at a call that does nothing: nobody is asked about it, and the assistant is told why.
+	local function refused(ctx, row, text)
+		wraith.invocation.finish(ctx.invocation.id, { state = { row = row, text = text } })
 	end
 
-	-- propose ends a call with the file as it would be, for wraith to make of it what the mode says, and with
-	-- what a syntax check of it found. file is the file the change was made from, when there is one: one that is not
-	-- like that any more is left alone. a conversation that wrote the whole file, or had read it, has it in front of
-	-- it afterwards as well.
-	local function propose(ctx, path, name, row, content, text, file)
-		local expect = capabilities.file_tokens and (file and file.token or "missing") or nil
+	-- propose ends the look at a change with the file as it would be, and with what a syntax check of it found. file is
+	-- the file the change was made from, when there is one: one that is not like that any more is left alone. a
+	-- conversation that wrote the whole file, or had read it, has it in front of it afterwards as well.
+	local function propose(ctx, path, row, content, state, file)
+		local had = seen[ctx.data.session] and seen[ctx.data.session][path]
+		if row == "write" or had then
+			state.path, state.info, state.size = path, file and file.info or {}, #content
+		end
 		local function hand(problem)
-			if problem then
-				text = text
-					.. "\nthe file does not parse as it would now stand; fix it with another change:\n"
-					.. problem
-			end
-			local session = ctx.data.session
-			if row == "write" or seen[session] and seen[session][path] then
-				remember(session, path, file and file.info or {}, #content)
-			end
+			state.problem = problem
 			wraith.invocation.finish(ctx.invocation.id, {
-				text = text,
-				summary = row .. " " .. name,
-				change = { path = path, content = content, expect = expect },
+				change = { path = path, content = content, expect = file and file.token or "missing" },
+				state = state,
 			})
 		end
 		if checks then
@@ -243,14 +235,33 @@ function M.setup(options)
 		end
 	end
 
+	-- answer tells the assistant what was found before the call was allowed. the lines around a change give way to what
+	-- the syntax check says when there is no room for both.
+	local function answer(ctx)
+		local state = ctx.data.state
+		if state.info then
+			remember(ctx.data.session, state.path, state.info, state.size)
+		end
+		local text = state.text
+		local problem = state.problem
+				and "\nthe file does not parse as it would now stand; fix it with another change:\n" .. state.problem
+			or ""
+		if state.excerpt and #text + #state.excerpt + #problem <= ctx.data.budget then
+			text = text .. state.excerpt
+		end
+		wraith.invocation.finish(ctx.invocation.id, { text = text .. problem, summary = state.row })
+	end
+
 	wraith.tools.register("read", {
 		description = "Read a file of the user's, or list a directory. Each line comes as its number, a tab and "
 			.. "the text; the number and the tab are not part of the file. A long file is read in parts: the reply "
 			.. "says how many lines there are and which offset to ask for next. Use this in place of cat, head, "
 			.. "tail or sed -n.",
-		preview = capabilities.tool_previews and { subject = "/path" } or nil,
+		preview = { subject = "/path" },
 		inline = true,
 		free_text = true,
+		approval = "none",
+		run = answer,
 		parameters = {
 			type = "object",
 			properties = {
@@ -272,17 +283,20 @@ function M.setup(options)
 			required = { "path" },
 			additionalProperties = false,
 		},
-		run = function(ctx)
+		prepare = function(ctx)
 			local args, directory = ctx.data.arguments, ctx.data.directory
 			local path = absolute(args.path, directory)
 			local name = shown(path, directory)
 			if private(path) then
-				return answer(ctx, "read " .. name .. " · refused", "not read: " .. secret)
+				return refused(ctx, "read " .. name .. " · refused", "not read: " .. secret)
 			end
-			-- tell ends the call with what it found of the file and names the file, so that wraith can ask the
-			-- user before the assistant is given it where reads ask.
-			local function tell(row, text)
-				wraith.invocation.finish(ctx.invocation.id, { text = text, summary = row, read = { path = path } })
+			-- tell ends the look with what it found of the file, which is what the assistant is given. whole is how the
+			-- file stood when that is a reading of it.
+			local function tell(row, text, whole)
+				wraith.invocation.finish(ctx.invocation.id, {
+					details = { kind = "read", path = path, text = text },
+					state = { row = row, text = text, path = path, info = whole },
+				})
 			end
 			local info, problem = stat(path)
 			if not info then
@@ -328,8 +342,7 @@ function M.setup(options)
 			end
 			local lines = match.split(result.data)
 			if #lines == 0 then
-				remember(ctx.data.session, path, info)
-				return tell("read " .. name .. " · empty", name .. " is empty.")
+				return tell("read " .. name .. " · empty", name .. " is empty.", info)
 			end
 			local from = args.offset or 1
 			if from < 0 then
@@ -349,8 +362,7 @@ function M.setup(options)
 			if last < #lines then
 				head = head .. "; more follows: repeat the call with offset " .. (last + 1)
 			end
-			remember(ctx.data.session, path, info)
-			tell("read " .. name .. " · " .. span, head .. ":\n" .. text)
+			tell("read " .. name .. " · " .. span, head .. ":\n" .. text, info)
 		end,
 	})
 
@@ -360,10 +372,11 @@ function M.setup(options)
 			.. "text repeats, include a line or two around it. Set replace_all to change every place, as for a "
 			.. "rename. Use this for any change to a file that exists, in place of write, sed or a heredoc. The "
 			.. "user is shown the change as a diff and, depending on their mode, asked before it is made.",
-		preview = capabilities.tool_previews and { subject = "/path", text = "/new_string", before = "/old_string" }
-			or nil,
+		preview = { subject = "/path", text = "/new_string", before = "/old_string" },
 		inline = true,
 		free_text = true,
+		approval = "none",
+		run = answer,
 		parameters = {
 			type = "object",
 			properties = {
@@ -383,12 +396,12 @@ function M.setup(options)
 			required = { "path", "old_string", "new_string" },
 			additionalProperties = false,
 		},
-		run = function(ctx)
+		prepare = function(ctx)
 			local args, directory = ctx.data.arguments, ctx.data.directory
 			local path = absolute(args.path, directory)
 			local name = shown(path, directory)
 			local function refuse(why, text)
-				answer(ctx, "edit " .. name .. " · " .. why, "nothing was changed: " .. text)
+				refused(ctx, "edit " .. name .. " · " .. why, "nothing was changed: " .. text)
 			end
 			if private(path) then
 				return refuse("refused", secret)
@@ -455,11 +468,13 @@ function M.setup(options)
 			if done.how then
 				text = text .. " old_string was not in the file exactly as written: " .. done.how .. "."
 			end
+			local excerpt
 			if done.count == 1 and #lines > 0 then
-				text = text .. " the file now reads, at lines " .. from .. "-" .. math.min(to, from + 39) .. ":\n"
-				text = text .. numbered(lines, from, math.min(to, from + 39), math.max(256, ctx.data.budget - 400))
+				to = math.min(to, from + 39)
+				excerpt = " the file now reads, at lines " .. from .. "-" .. to .. ":\n"
+				excerpt = excerpt .. numbered(lines, from, to, math.max(256, ctx.data.budget - 400))
 			end
-			propose(ctx, path, name, "edit", content, text, file)
+			propose(ctx, path, "edit", content, { row = "edit " .. name, text = text, excerpt = excerpt }, file)
 		end,
 	})
 
@@ -468,9 +483,11 @@ function M.setup(options)
 			.. "a note that the rest stays as it is. A file that exists must have been read in this conversation "
 			.. "before it is replaced; to change part of one, use edit. Directories that are missing are made. "
 			.. "The user is shown the change as a diff and, depending on their mode, asked before it is made.",
-		preview = capabilities.tool_previews and { subject = "/path", text = "/content" } or nil,
+		preview = { subject = "/path", text = "/content" },
 		inline = true,
 		free_text = true,
+		approval = "none",
+		run = answer,
 		parameters = {
 			type = "object",
 			properties = {
@@ -484,12 +501,12 @@ function M.setup(options)
 			required = { "path", "content" },
 			additionalProperties = false,
 		},
-		run = function(ctx)
+		prepare = function(ctx)
 			local args, directory = ctx.data.arguments, ctx.data.directory
 			local path = absolute(args.path, directory)
 			local name = shown(path, directory)
 			local function refuse(why, text)
-				answer(ctx, "write " .. name .. " · " .. why, "nothing was written: " .. text)
+				refused(ctx, "write " .. name .. " · " .. why, "nothing was written: " .. text)
 			end
 			if private(path) then
 				return refuse("refused", secret)
@@ -530,7 +547,7 @@ function M.setup(options)
 			end
 			local lines = #match.split(args.content)
 			local text = (file and "replaced " or "created ") .. name .. " with " .. count(lines, "line") .. "."
-			propose(ctx, path, name, "write", args.content, text, file)
+			propose(ctx, path, "write", args.content, { row = "write " .. name, text = text }, file)
 		end,
 	})
 end

@@ -1,6 +1,6 @@
 # quill
 
-the assistant's hands on your files: `read`, `edit` and `write`. a reading names the file it read, so wraith can ask you before the assistant is given it: it does in manual and blocks mode, and not in auto mode, unless `execution.auto_share` says otherwise. a change is never written by quill: it works out the file as it would be and hands it to wraith, which shows you the diff, asks you when your mode says so, writes it and can undo it.
+the assistant's hands on your files: `read`, `edit` and `write`. quill looks at the file before anybody is asked, so a question shows the text the assistant would get, or the diff of the change. it asks nothing itself: that is what [approval.wraith](https://github.com/erdajt/approval.wraith) does, by your mode. a change is never written by quill: it works out the file as it would be, and wraith writes exactly that once it is allowed and can undo it.
 
 quill ships with wraith and loads through Shroud. without it the assistant changes files the way it did before, with `sed`, heredocs and redirects in commands.
 
@@ -14,15 +14,13 @@ quill ships with wraith and loads through Shroud. without it the assistant chang
 
 all three are answered in place: no job, one row in the transcript, such as `read scan.go · lines 1-80 of 412` or `edit scan.go · +3 −1`. each call counts toward `execution.tool_calls` for the turn. `za` on the row of a change opens its diff. `enter` on a completed change opens the file’s current text in your configured editor; on a change waiting in blocks mode it opens the proposed text.
 
-what happens to a change is wraith's to decide, by your mode: in `manual` you see the diff and apply it, open it in your editor to change it yourself, or reject it; in `auto` a change inside the working directory is made without a question, and one outside it, under `.git` or to wraith's configuration asks; `dangerous` asks for none. `/undo` gives the files of the assistant's last turn back what they held. wraith's [execution guide](https://github.com/erdajt/wraith/blob/main/docs/execution.md#changes-to-files) has the whole of it.
+what happens to a change is for the approval package to decide, by your mode: in `manual` you see the diff and apply it, open it in your editor to change it yourself, or reject it; in `auto` a change inside the working directory is made without a question, and one outside it, under `.git` or to wraith's configuration asks; `dangerous` asks for none. `/undo` gives the files of the assistant's last turn back what they held. without an approval package every reading and every change goes ahead.
 
 ## while the assistant writes
 
-on hosts with `wraith.capabilities.tool_previews`, each generating request names its path as it arrives. `write` shows the received content, and `edit` shows the old and new fragments side by side in fullscreen. those fragments are what the assistant has supplied, not a computed diff of the whole file. previewing never reads the named path or runs the tool.
+each generating request names its path as it arrives. `write` shows the received content, and `edit` shows the old and new fragments side by side in fullscreen. those fragments are what the assistant has supplied, not a computed diff of the whole file. previewing never reads the named path or runs the tool.
 
 `enter` or a click on a generating row opens the internal fullscreen preview. vim motions, search, visual selection and yank work there; `:q` returns to the conversation. `alt+x` rejects the unfinished response, and `alt+r` stops it and focuses your draft so you can send revised instructions. these keys are configurable in wraith as `keys.preview_reject` and `keys.preview_revise`; `appearance.preview_lines` sets the inline tail height, with zero hiding it. a generating request is never opened in the external editor.
-
-older hosts without that capability still load the tools and use their usual argument display. the completed request follows the same validation and permission rules in either case.
 
 ## finding the text of an edit
 
@@ -52,7 +50,7 @@ both leave a file alone that was saved, replaced or removed while they worked, f
 
 a reading and the reply to a change go through wraith like any tool's reply, so a private value of yours in a file is shown to the assistant as its reference, `wraith::NAME`, and an edit that names the reference finds the value.
 
-three places of wraith's own are neither read nor changed, by their path or through a link to it: the directory of your private values, `config.yaml`, which may hold a provider's key, and the directory of a chatgpt sign-in. other files are read locally before wraith asks whether to share them with the assistant. by default, manual and blocks mode ask and auto mode shares; `execution.auto_share` overrides that choice. allowing reads for the current turn skips further questions until that turn ends, and dangerous mode never asks. this applies outside the working directory too.
+three places of wraith's own are neither read nor changed, by their path or through a link to it: the directory of your private values, `config.yaml`, which may hold a provider's key, and the directory of a chatgpt sign-in. other files are read locally before you are asked whether the assistant gets them, outside the working directory too. the question shows what it would get, and that is what it gets, also when the file changes while the question waits. when to ask is a setting of the approval package, `packages.approval.share`.
 
 after a change, when the language's own checker is installed, quill runs it on the file as it would stand and tells the assistant what it found, so a missing bracket is fixed in the next step and not three steps later. the change is still made: a file is often broken halfway through a larger change. a file that did not parse before the change either is not reported: it is written in a dialect the checker does not read, such as jsx in a `.js` file or comments in json, or was broken already.
 
@@ -96,7 +94,7 @@ require("shroud").setup({
 })
 ```
 
-an unknown option stops the package from loading, with a message that names it. requires wraith host api 2 with `wraith.capabilities.tool_inline`, `tool_changes` and `filesystem`; the checkers also need `process`. a link to one of wraith's private places is recognised on a wraith whose `fs.stat` reports `resolved`.
+an unknown option stops the package from loading, with a message that names it. requires wraith host api 2 with `wraith.capabilities.tool_change` and `filesystem`; the checkers also need `process`.
 
 ## development
 
