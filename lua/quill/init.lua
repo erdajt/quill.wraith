@@ -229,6 +229,106 @@ local function placeholder(content, before)
 	end
 end
 
+-- missed says why an edit found no place for itself in a file, and shows the lines that come closest where the
+-- conversation was given those.
+local function missed(ctx, path, name, file, done)
+	if done.kind == "many" then
+		local where = table.concat(done.lines, ", ", 1, math.min(#done.lines, 12))
+		if #done.lines > 12 then
+			where = where .. " and " .. (#done.lines - 12) .. " more"
+		end
+		return "matches " .. #done.lines .. " places",
+			"old_string matches "
+				.. #done.lines
+				.. " places in "
+				.. name
+				.. ", at lines "
+				.. where
+				.. ". add the lines around the one you mean until it matches one place, or set replace_all to change them all."
+	end
+	if done.kind == "common" then
+		return "too common",
+			"old_string is not in "
+				.. name
+				.. " exactly as you wrote it, and its longest line stands there too often to look for it "
+				.. "written another way. copy old_string exactly, or add a line that stands there only a few times."
+	end
+	if not done.from then
+		return "not found",
+			"old_string is not in "
+				.. name
+				.. ", and nothing in it comes close. read the file and copy the text from it."
+	end
+
+	local close = "old_string is not in "
+		.. name
+		.. " as you wrote it. the closest text is at lines "
+		.. done.from
+		.. "-"
+		.. done.to
+	local had, spans = known(ctx.data.session, path, file.text)
+	if not had or not given(spans, done.from, done.to) then
+		return "not found", close .. ". read those lines and copy old_string from them."
+	end
+	local lines = match.split(file.text)
+	local from, to = math.max(1, done.from - 1), math.min(#lines, done.to + 1)
+	from = given(spans, from, done.to) and from or done.from
+	to = given(spans, from, to) and to or done.to
+	local near = numbered(lines, from, to, math.max(256, ctx.data.budget - 400))
+	return "not found", close .. "; copy old_string from it:\n" .. near
+end
+
+-- replaced makes the edits of a call one after the other. it returns the text they leave and what was done: how many
+-- places, the first byte that changed, the text the last edit put in, and what was forgiven. when one cannot be made it
+-- returns nothing, why, and what the assistant is told, in terms of the file and not of what earlier edits made of it.
+local function replaced(ctx, path, name, file, edits)
+	local content, all = file.text, { count = 0, at = math.huge, how = "" }
+	for index, edit in ipairs(edits) do
+		local which = #edits > 1 and "edit " .. index .. " of " .. #edits .. ": " or ""
+		local old, new, every = edit.old_string, edit.new_string, edit.replace_all == true
+		if old == new then
+			return nil, "no change", which .. "old_string and new_string are the same."
+		end
+		local changed, done = match.replace(content, old, new, every)
+		if not changed then
+			local first = done
+			if index > 1 then
+				local there
+				there, first = match.replace(file.text, old, new, every)
+				local many = not there and first.kind == "many"
+				if done.kind == "many" and not many then
+					return nil,
+						"matches " .. #done.lines .. " places",
+						which
+							.. "old_string matches "
+							.. #done.lines
+							.. " places once the edits before it are made. add the lines around the one you mean, or set replace_all."
+				elseif done.kind ~= "many" and (there or many) then
+					return nil,
+						"not found",
+						which
+							.. "an earlier edit of this call changed that text. write old_string as the edits before it leave the file, or make both changes in one edit."
+				end
+			end
+			local why, text = missed(ctx, path, name, file, first)
+			return nil, why, which .. text
+		end
+		if #changed > largest - spare then
+			return nil,
+				"too large",
+				which .. name .. " would be larger than what can be changed at once, a little under 1 mib."
+		end
+
+		content, all.new = changed, done.new
+		all.count, all.at = all.count + done.count, math.min(all.at, done.at)
+		if done.how then
+			local whose = #edits > 1 and " old_string of edit " .. index or " old_string"
+			all.how = all.how .. whose .. " was not in the file exactly as written: " .. done.how .. "."
+		end
+	end
+	return content, all
+end
+
 function M.setup(options)
 	options = options or {}
 	for name in pairs(options) do
@@ -337,10 +437,9 @@ function M.setup(options)
 	end, "put the files the assistant changed in its last turn back as they were", { scope = "shown" })
 
 	wraith.tools.register("read", {
-		description = "Read a file of the user's, or list a directory. Each line comes as its number, a tab and "
-			.. "the text; the number and the tab are not part of the file. A long file is read in parts: the reply "
-			.. "says how many lines there are and which offset to ask for next. Use this in place of cat, head, "
-			.. "tail or sed -n.",
+		description = "Read a file, or list a directory, in place of cat, head, tail or sed -n. Each line comes after "
+			.. "its number and a tab, which are not part of the file. The reply to a long file says which offset to "
+			.. "ask for next.",
 		preview = { subject = "/path" },
 		inline = true,
 		free_text = true,
@@ -349,20 +448,9 @@ function M.setup(options)
 		parameters = {
 			type = "object",
 			properties = {
-				path = {
-					type = "string",
-					minLength = 1,
-					description = "the file or directory, absolute or from the working directory",
-				},
-				offset = {
-					type = "integer",
-					description = "the line to start at, 1 when omitted; a negative number counts back from the last line",
-				},
-				limit = {
-					type = "integer",
-					minimum = 1,
-					description = "how many lines to return; as many as fit when omitted",
-				},
+				path = { type = "string", minLength = 1 },
+				offset = { type = "integer", description = "line to start at; negative counts back from the last" },
+				limit = { type = "integer", minimum = 1, description = "lines to return" },
 			},
 			required = { "path" },
 			additionalProperties = false,
@@ -458,13 +546,11 @@ function M.setup(options)
 	})
 
 	wraith.tools.register("edit", {
-		description = "Change part of a file: replace old_string with new_string. old_string is the text exactly "
-			.. "as it stands in the file, without line numbers, and enough of it to be in one place only: when the "
-			.. "text repeats, include a line or two around it. Set replace_all to change every place, as for a "
-			.. "rename. The file need not be read first. Use this for any change to a file that exists, in place of "
-			.. "write, sed or a heredoc. The user is shown the change as a diff and, depending on their mode, asked "
-			.. "before it is made.",
-		preview = { subject = "/path", text = "/new_string", before = "/old_string" },
+		description = "Change parts of a file that exists, in place of write, sed or a heredoc; it need not be read "
+			.. "first. edits are applied in order, each to what the one before left, and all or none. old_string is "
+			.. "the exact text of the file without line numbers, with enough around it to match one place; "
+			.. "replace_all changes every place.",
+		preview = { subject = "/path", text = "/edits/0/new_string", before = "/edits/0/old_string" },
 		inline = true,
 		free_text = true,
 		approval = "none",
@@ -472,20 +558,23 @@ function M.setup(options)
 		parameters = {
 			type = "object",
 			properties = {
-				path = {
-					type = "string",
-					minLength = 1,
-					description = "the file, absolute or from the working directory",
+				path = { type = "string", minLength = 1 },
+				edits = {
+					type = "array",
+					minItems = 1,
+					items = {
+						type = "object",
+						properties = {
+							old_string = { type = "string", minLength = 1 },
+							new_string = { type = "string" },
+							replace_all = { type = "boolean" },
+						},
+						required = { "old_string", "new_string" },
+						additionalProperties = false,
+					},
 				},
-				old_string = {
-					type = "string",
-					minLength = 1,
-					description = "the text to replace, exactly as the file has it",
-				},
-				new_string = { type = "string", description = "the text to put in its place; empty to delete" },
-				replace_all = { type = "boolean", description = "replace every occurrence; false when omitted" },
 			},
-			required = { "path", "old_string", "new_string" },
+			required = { "path", "edits" },
 			additionalProperties = false,
 		},
 		prepare = function(ctx)
@@ -498,9 +587,6 @@ function M.setup(options)
 			if private(path) then
 				return refuse("refused", secret)
 			end
-			if args.old_string == args.new_string then
-				return refuse("no change", "old_string and new_string are the same.")
-			end
 			local file, problem, exists = load(path, name)
 			if not file then
 				if exists == false then
@@ -508,88 +594,32 @@ function M.setup(options)
 				end
 				return refuse("failed", problem)
 			end
-			local content, done = match.replace(file.text, args.old_string, args.new_string, args.replace_all == true)
+			local content, done, told = replaced(ctx, path, name, file, args.edits)
 			if not content then
-				if done.kind == "many" then
-					local where = table.concat(done.lines, ", ", 1, math.min(#done.lines, 12))
-					if #done.lines > 12 then
-						where = where .. " and " .. (#done.lines - 12) .. " more"
-					end
-					return refuse(
-						"matches " .. #done.lines .. " places",
-						"old_string matches "
-							.. #done.lines
-							.. " places in "
-							.. name
-							.. ", at lines "
-							.. where
-							.. ". add the lines around the one you mean until it matches one place, or set replace_all to change them all."
-					)
-				end
-				local lines = match.split(file.text)
-				if done.kind == "common" then
-					return refuse(
-						"too common",
-						"old_string is not in "
-							.. name
-							.. " exactly as you wrote it, and its longest line stands there too often to look for it "
-							.. "written another way. copy old_string exactly, or add a line that stands there only a few times."
-					)
-				end
-				if not done.from then
-					return refuse(
-						"not found",
-						"old_string is not in "
-							.. name
-							.. ", and nothing in it comes close. read the file and copy the text from it."
-					)
-				end
-				local close = "old_string is not in "
-					.. name
-					.. " as you wrote it. the closest text is at lines "
-					.. done.from
-					.. "-"
-					.. done.to
-				local had, spans = known(ctx.data.session, path, file.text)
-				if not had or not given(spans, done.from, done.to) then
-					return refuse("not found", close .. ". read those lines and copy old_string from them.")
-				end
-				local from, to = math.max(1, done.from - 1), math.min(#lines, done.to + 1)
-				from = given(spans, from, done.to) and from or done.from
-				to = given(spans, from, to) and to or done.to
-				local near = numbered(lines, from, to, math.max(256, ctx.data.budget - 400))
-				return refuse("not found", close .. "; copy old_string from it:\n" .. near)
-			end
-			if #content > largest - spare then
-				return refuse(
-					"too large",
-					name .. " would be larger than what can be changed at once, a little under 1 mib."
-				)
+				return refuse(done, told)
 			end
 
-			local lines = match.split(content)
-			local added = #match.split(done.new)
-			local from, to = math.max(1, done.line - 2), math.min(#lines, done.line + added + 1)
-			local text = "replaced " .. count(done.count, "place") .. " in " .. name .. "."
-			if done.how then
-				text = text .. " old_string was not in the file exactly as written: " .. done.how .. "."
-			end
+			local text = "replaced " .. count(done.count, "place") .. " in " .. name
+			text = text .. (#args.edits > 1 and " with " .. #args.edits .. " edits." or ".") .. done.how
 			local excerpt
+			local lines, starts = match.split(content)
+			local line = match.line(starts, done.at)
 			if done.count == 1 and #lines > 0 then
+				local added = #match.split(done.new)
+				local from, to = math.max(1, line - 2), math.min(#lines, line + added + 1)
 				to = math.min(to, from + 39)
 				excerpt = " the file now reads, at lines " .. from .. "-" .. to .. ":\n"
 				excerpt = excerpt .. numbered(lines, from, to, math.max(256, ctx.data.budget - 400))
 			end
-			local state = { row = "edit " .. name, text = text, excerpt = excerpt, line = done.line }
+			local state = { row = "edit " .. name, text = text, excerpt = excerpt, line = line }
 			propose(ctx, path, "edit", content, state, file)
 		end,
 	})
 
 	wraith.tools.register("write", {
-		description = "Create a file, or replace one whole. content is the complete file: never a part of it with "
-			.. "a note that the rest stays as it is. A file that exists must have been read in this conversation "
-			.. "before it is replaced; to change part of one, use edit. Directories that are missing are made. "
-			.. "The user is shown the change as a diff and, depending on their mode, asked before it is made.",
+		description = "Create a file and the directories it needs, or replace one whole that you have read in this "
+			.. "conversation; to change part of one, use edit. content is the complete file, never a part with a note "
+			.. "that the rest stays.",
 		preview = { subject = "/path", text = "/content" },
 		inline = true,
 		free_text = true,
@@ -598,12 +628,8 @@ function M.setup(options)
 		parameters = {
 			type = "object",
 			properties = {
-				path = {
-					type = "string",
-					minLength = 1,
-					description = "the file, absolute or from the working directory",
-				},
-				content = { type = "string", description = "everything the file holds afterwards" },
+				path = { type = "string", minLength = 1 },
+				content = { type = "string" },
 			},
 			required = { "path", "content" },
 			additionalProperties = false,

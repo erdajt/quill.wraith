@@ -235,8 +235,8 @@ local rungs = {
 	},
 }
 
--- replace puts new in place of old in a text. it returns the new text and what was done: how many places, the line the
--- first one starts on, and how the text was found when not exactly. when it cannot, it returns nothing and why: `many`
+-- replace puts new in place of old in a text. it returns the new text and what was done: how many places, the byte the
+-- first one starts at, and how the text was found when not exactly. when it cannot, it returns nothing and why: `many`
 -- with the lines of every place, `common` for text too frequent to look for, or `none` with the lines that come closest.
 -- a file with windows line ends keeps them. where two places run into each other the first is left.
 function M.replace(text, old, new, all)
@@ -250,11 +250,10 @@ function M.replace(text, old, new, all)
 		old, new = bare, numbered(new) or new
 		attempts[#attempts + 1] = { ends(old), ends(new), "the line numbers copied into old_string were dropped" }
 	end
-	local file, begins = split(text)
 	for _, attempt in ipairs(attempts) do
 		local starts = found(text, attempt[1])
 		if #starts > 1 and not all then
-			local lines = {}
+			local lines, _, begins = {}, split(text)
 			for index, at in ipairs(starts) do
 				lines[index] = line(begins, at)
 			end
@@ -268,8 +267,7 @@ function M.replace(text, old, new, all)
 				from = at + #attempt[1]
 			end
 			parts[#parts + 1] = text:sub(from)
-			return table.concat(parts),
-				{ count = #starts, line = line(begins, starts[1]), how = attempt[3], new = attempt[2] }
+			return table.concat(parts), { count = #starts, at = starts[1], how = attempt[3], new = attempt[2] }
 		end
 	end
 
@@ -277,6 +275,7 @@ function M.replace(text, old, new, all)
 	if #wanted == 0 then
 		return nil, { kind = "none" }
 	end
+	local file, begins = split(text)
 	local lines = candidates(text, begins, wanted)
 	if #lines > 10000 then
 		return nil, { kind = "common" }
@@ -305,7 +304,7 @@ function M.replace(text, old, new, all)
 			for index = #pieces, 1, -1 do
 				changed[#changed + 1] = pieces[index]
 			end
-			return table.concat(changed), { count = count, line = limit, how = rung.how, new = first }
+			return table.concat(changed), { count = count, at = begins[limit], how = rung.how, new = first }
 		end
 	end
 	local from, to = closest(text, file, begins, wanted)

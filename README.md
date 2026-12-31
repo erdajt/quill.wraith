@@ -9,7 +9,7 @@ quill ships with wraith and loads through Shroud. without it the assistant chang
 | tool | what it does |
 | --- | --- |
 | `read` | returns the lines of a file, each with its number, or the names in a directory. `offset` is the line to start at, and a negative one counts back from the last line. `limit` is how many lines; without one the reply takes as many as the conversation has room for and says which offset to ask for next |
-| `edit` | replaces `old_string` with `new_string` in a file. the text must stand in one place, unless `replace_all` is set |
+| `edit` | makes one or more `edits` in a file, each of which replaces `old_string` with `new_string`. the text must stand in one place, unless `replace_all` is set |
 | `write` | creates a file, or replaces one whole, with `content` |
 
 all three are answered in place: no job, one row in the transcript, such as `read scan.go · lines 1-80 of 412` or `edit scan.go · +3 −1`. each call counts toward `execution.tool_calls` for the turn. `za` on the row of a change opens its diff. `enter` on a completed change opens the file’s current text in your configured editor; on a change waiting in blocks mode it opens the proposed text.
@@ -28,11 +28,13 @@ a file that changed again since is left alone. while a reply is written it waits
 
 ## while the assistant writes
 
-each generating request names its path as it arrives. `write` shows the received content, and `edit` shows the old and new fragments side by side in fullscreen. those fragments are what the assistant has supplied, not a computed diff of the whole file. previewing never reads the named path or runs the tool.
+each generating request names its path as it arrives. `write` shows the received content, and `edit` shows the old and new fragments of its first edit side by side in fullscreen; the question afterwards shows them all. those fragments are what the assistant has supplied, not a computed diff of the whole file. previewing never reads the named path or runs the tool.
 
 `enter` or a click on a generating row opens the internal fullscreen preview. vim motions, search, visual selection and yank work there; `:q` returns to the conversation. `alt+x` rejects the unfinished response, and `alt+r` stops it and focuses your draft so you can send revised instructions. these keys are configurable in wraith as `keys.preview_reject` and `keys.preview_revise`; `appearance.preview_lines` sets the inline tail height, with zero hiding it. a generating request is never opened in the external editor.
 
 ## finding the text of an edit
+
+one call may hold several edits of a file. they are made in order, each in what the one before left, and are one change: one diff, one question, one `/undo`, one check of the syntax. when one cannot be made none is, and the reply says which and why.
 
 an edit names the text it replaces. quill looks for it exactly as written. when it is not there, a few differences a model makes without meaning them are forgiven, each only when it leaves exactly one place:
 
