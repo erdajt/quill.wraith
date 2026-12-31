@@ -456,8 +456,9 @@ function M.setup(options)
 		description = "Change part of a file: replace old_string with new_string. old_string is the text exactly "
 			.. "as it stands in the file, without line numbers, and enough of it to be in one place only: when the "
 			.. "text repeats, include a line or two around it. Set replace_all to change every place, as for a "
-			.. "rename. Use this for any change to a file that exists, in place of write, sed or a heredoc. The "
-			.. "user is shown the change as a diff and, depending on their mode, asked before it is made.",
+			.. "rename. The file need not be read first. Use this for any change to a file that exists, in place of "
+			.. "write, sed or a heredoc. The user is shown the change as a diff and, depending on their mode, asked "
+			.. "before it is made.",
 		preview = { subject = "/path", text = "/new_string", before = "/old_string" },
 		inline = true,
 		free_text = true,
