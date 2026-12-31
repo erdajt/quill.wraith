@@ -61,7 +61,7 @@ local function examine(checker, extension, path, content, name, done)
 					local text = read and page.data or ""
 					if text ~= "" then
 						local named = text:gsub(copy:gsub("%p", "%%%0"), (path:gsub("%%", "%%%%")))
-						said = checker[1] .. ": " .. last(named, 6)
+						said = checker[1] .. ": " .. last(wraith.standins.redact(named), 6)
 					end
 				end
 				pcall(wraith.resource.release, ctx.resource.id)
@@ -74,6 +74,16 @@ local function examine(checker, extension, path, content, name, done)
 		pcall(wraith.fs.remove, copy)
 		done(nil)
 	end
+end
+
+-- hidden is a text with its private values as references when one of them takes several lines: a checker quotes single
+-- lines, and part of a value is no longer known for one.
+local function hidden(text)
+	local shown = wraith.standins.redact(text)
+	if shown == text then
+		return text
+	end
+	return select(2, shown:gsub("\n", "")) == select(2, text:gsub("\n", "")) and text or shown
 end
 
 -- decode says what is wrong with a text as json, or nothing.
@@ -97,11 +107,11 @@ function M.run(path, content, before, id, done)
 	if not checker or not wraith.capabilities.process then
 		return done(nil)
 	end
-	examine(checker, extension, path, content, id, function(problem)
+	examine(checker, extension, path, hidden(content), id, function(problem)
 		if not problem or not before then
 			return done(problem)
 		end
-		examine(checker, extension, path, before, id .. "-before", function(already)
+		examine(checker, extension, path, hidden(before), id .. "-before", function(already)
 			done(not already and problem or nil)
 		end)
 	end)

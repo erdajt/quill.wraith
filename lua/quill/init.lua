@@ -156,15 +156,12 @@ local function load(path, name)
 end
 
 -- numbered writes lines of a file with their numbers, each cut to what a line may take, until room runs out.
--- it returns the text and the last line that fit. half of a private value is no longer known for one, so a line has its
--- references before it is cut.
+-- it returns the text and the last line that fit. part of a private value is no longer known for one, so the lines are
+-- those of a text that has its references already.
 local function numbered(lines, from, to, room)
 	local out, used, last = {}, 0, from - 1
 	for index = from, to do
 		local line = lines[index]
-		if #line > longest then
-			line = wraith.standins.redact(line)
-		end
 		if #line > longest then
 			line = line:sub(1, longest):gsub("[\128-\191]*$", ""):gsub("[\194-\244]$", "")
 				.. " … [line cut: "
@@ -231,8 +228,20 @@ local function placeholder(content, before)
 end
 
 -- missed says why an edit found no place for itself in a file, and shows the lines that come closest where the
--- conversation was given those.
-local function missed(ctx, path, name, file, done)
+-- conversation was given those. it goes by the file as a reading shows it: a private value may take several lines there
+-- and one here.
+local function missed(ctx, path, name, file, edit, done)
+	local text = wraith.standins.redact(file.text)
+	if text ~= file.text then
+		local old, new = wraith.standins.redact(edit.old_string), wraith.standins.redact(edit.new_string)
+		local there, found = match.replace(text, old, new, edit.replace_all == true)
+		if there then
+			local _, starts = match.split(text)
+			local from = match.line(starts, found.at)
+			found = { kind = "none", from = from, to = math.min(#starts, from + #match.split(old) - 1) }
+		end
+		done = found
+	end
 	if done.kind == "many" then
 		local where = table.concat(done.lines, ", ", 1, math.min(#done.lines, 12))
 		if #done.lines > 12 then
@@ -271,7 +280,7 @@ local function missed(ctx, path, name, file, done)
 	if not had or not given(spans, done.from, done.to) then
 		return "not found", close .. ". read those lines and copy old_string from them."
 	end
-	local lines = match.split(file.text)
+	local lines = match.split(text)
 	local from, to = math.max(1, done.from - 1), math.min(#lines, done.to + 1)
 	from = given(spans, from, done.to) and from or done.from
 	to = given(spans, from, to) and to or done.to
@@ -279,45 +288,50 @@ local function missed(ctx, path, name, file, done)
 	return "not found", close .. "; copy old_string from it:\n" .. near
 end
 
--- replaced makes the edits of a call one after the other. it returns the text they leave and what was done: how many
--- places, the first byte that changed, the text the last edit put in, and what was forgiven. when one cannot be made it
--- returns nothing, why, and what the assistant is told, in terms of the file and not of what earlier edits made of it.
-local function replaced(ctx, path, name, file, edits)
-	local content, all = file.text, { count = 0, at = math.huge, how = "" }
-	for index, edit in ipairs(edits) do
-		local which = #edits > 1 and "edit " .. index .. " of " .. #edits .. ": " or ""
-		local old, new, every = edit.old_string, edit.new_string, edit.replace_all == true
-		if old == new then
-			return nil, "no change", which .. "old_string and new_string are the same."
+-- failed tells why one of several edits cannot be made, in terms of the file and not of what earlier edits made of it.
+local function failed(ctx, path, name, file, edits, index, done)
+	local edit = edits[index]
+	if index > 1 then
+		local there, first = match.replace(file.text, edit.old_string, edit.new_string, edit.replace_all == true)
+		local many = not there and first.kind == "many"
+		if done.kind == "many" and not many then
+			return "matches " .. #done.lines .. " places",
+				"old_string matches "
+					.. #done.lines
+					.. " places once the edits before it are made. add the lines around the one you mean, or set replace_all."
+		elseif done.kind ~= "many" and (there or many) then
+			return "not found",
+				"an earlier edit of this call changed that text. write old_string as the edits before it leave the file, or make both changes in one edit."
 		end
-		local changed, done = match.replace(content, old, new, every)
+		done = first
+	end
+	return missed(ctx, path, name, file, edit, done)
+end
+
+-- replaced makes the edits of a call one after the other, each with the time of a callback of its own. it hands on the
+-- text they leave and what was done: how many places, the first byte that changed, the text the last edit put in, and
+-- what was forgiven. when one cannot be made it hands on nothing, why, and what the assistant is told.
+local function replaced(ctx, path, name, file, edits, hand)
+	local content, all = file.text, { count = 0, at = math.huge, how = "" }
+	local function step(index)
+		local edit = edits[index]
+		if not edit then
+			return hand(content, all)
+		end
+		local which = #edits > 1 and "edit " .. index .. " of " .. #edits .. ": " or ""
+		if edit.old_string == edit.new_string then
+			return hand(nil, "no change", which .. "old_string and new_string are the same.")
+		end
+		local changed, done = match.replace(content, edit.old_string, edit.new_string, edit.replace_all == true)
 		if not changed then
-			local first = done
-			if index > 1 then
-				local there
-				there, first = match.replace(file.text, old, new, every)
-				local many = not there and first.kind == "many"
-				if done.kind == "many" and not many then
-					return nil,
-						"matches " .. #done.lines .. " places",
-						which
-							.. "old_string matches "
-							.. #done.lines
-							.. " places once the edits before it are made. add the lines around the one you mean, or set replace_all."
-				elseif done.kind ~= "many" and (there or many) then
-					return nil,
-						"not found",
-						which
-							.. "an earlier edit of this call changed that text. write old_string as the edits before it leave the file, or make both changes in one edit."
-				end
-			end
-			local why, text = missed(ctx, path, name, file, first)
-			return nil, why, which .. text
+			return wraith.schedule(function()
+				local why, text = failed(ctx, path, name, file, edits, index, done)
+				hand(nil, why, which .. text)
+			end)
 		end
 		if #changed > largest - spare then
-			return nil,
-				"too large",
-				which .. name .. " would be larger than what can be changed at once, a little under 1 mib."
+			local text = name .. " would be larger than what can be changed at once, a little under 1 mib."
+			return hand(nil, "too large", which .. text)
 		end
 
 		content, all.new = changed, done.new
@@ -326,8 +340,11 @@ local function replaced(ctx, path, name, file, edits)
 			local whose = #edits > 1 and " old_string of edit " .. index or " old_string"
 			all.how = all.how .. whose .. " was not in the file exactly as written: " .. done.how .. "."
 		end
+		wraith.schedule(function()
+			step(index + 1)
+		end)
 	end
-	return content, all
+	step(1)
 end
 
 function M.setup(options)
@@ -566,6 +583,7 @@ function M.setup(options)
 				edits = {
 					type = "array",
 					minItems = 1,
+					maxItems = 50,
 					items = {
 						type = "object",
 						properties = {
@@ -598,25 +616,25 @@ function M.setup(options)
 				end
 				return refuse("failed", problem)
 			end
-			local content, done, told = replaced(ctx, path, name, file, args.edits)
-			if not content then
-				return refuse(done, told)
-			end
-
-			local text = "replaced " .. count(done.count, "place") .. " in " .. name
-			text = text .. (#args.edits > 1 and " with " .. #args.edits .. " edits." or ".") .. done.how
-			local excerpt
-			local lines, starts = match.split(content)
-			local line = match.line(starts, done.at)
-			if done.count == 1 and #lines > 0 then
-				local added = #match.split(done.new)
-				local from, to = math.max(1, line - 2), math.min(#lines, line + added + 1)
-				to = math.min(to, from + 39)
-				excerpt = " the file now reads, at lines " .. from .. "-" .. to .. ":\n"
-				excerpt = excerpt .. numbered(lines, from, to, math.max(256, ctx.data.budget - 400))
-			end
-			local state = { row = "edit " .. name, text = text, excerpt = excerpt, line = line }
-			propose(ctx, path, "edit", content, state, file)
+			replaced(ctx, path, name, file, args.edits, function(content, done, told)
+				if not content then
+					return refuse(done, told)
+				end
+				local text = "replaced " .. count(done.count, "place") .. " in " .. name
+				text = text .. (#args.edits > 1 and " with " .. #args.edits .. " edits." or ".") .. done.how
+				local excerpt
+				local lines, starts = match.split(wraith.standins.redact(content))
+				local line = match.line(starts, #wraith.standins.redact(content:sub(1, done.at - 1)) + 1)
+				if done.count == 1 and #lines > 0 then
+					local added = #match.split(wraith.standins.redact(done.new))
+					local from, to = math.max(1, line - 2), math.min(#lines, line + added + 1)
+					to = math.min(to, from + 39)
+					excerpt = " the file now reads, at lines " .. from .. "-" .. to .. ":\n"
+					excerpt = excerpt .. numbered(lines, from, to, math.max(256, ctx.data.budget - 400))
+				end
+				local state = { row = "edit " .. name, text = text, excerpt = excerpt, line = line }
+				propose(ctx, path, "edit", content, state, file)
+			end)
 		end,
 	})
 
@@ -671,7 +689,8 @@ function M.setup(options)
 					)
 				end
 			end
-			local at, line = placeholder(args.content, file and file.text)
+			local at, line =
+				placeholder(wraith.standins.redact(args.content), file and wraith.standins.redact(file.text))
 			if at then
 				return refuse(
 					"left text out",
