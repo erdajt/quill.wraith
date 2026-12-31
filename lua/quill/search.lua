@@ -15,8 +15,8 @@ local function line(text, limit)
 	return text
 end
 
--- below turns a glob that names the searched folder into one from there. it returns nothing and why for one that leads
--- anywhere else.
+-- below turns a glob that names the searched folder into one from there, whose slash in front keeps it from matching
+-- names further down. it returns nothing and why for one that leads anywhere else.
 local function below(glob, path)
 	local home = os.getenv("HOME")
 	if home and glob:sub(1, 2) == "~/" then
@@ -24,7 +24,7 @@ local function below(glob, path)
 	end
 	local folder = wraith.standins.redact(path == "/" and path or path .. "/")
 	if glob:sub(1, #folder) == folder then
-		glob = glob:sub(#folder + 1)
+		glob = glob:sub(#folder)
 	elseif glob:sub(1, 1) == "/" then
 		return nil, "the glob is not below the searched directory: give that one as path."
 	end
@@ -137,6 +137,17 @@ function M.setup(host)
 			if host.private(path) then
 				return finish("refused", "not searched: " .. host.secret)
 			end
+			-- what is wrong with the arguments is told before the path is looked at, or asked about like what is there: an
+			-- answer at once would say whether it exists.
+			local options = ask(args)
+			options.limit = most
+			if options.files then
+				local glob, wrong = below(options.files, path)
+				if not glob then
+					return finish("refused", "not searched: " .. wrong)
+				end
+				options.files = glob
+			end
 			local info, problem = host.stat(path)
 			if not info then
 				return ends("failed", "not searched: " .. problem)
@@ -155,15 +166,6 @@ function M.setup(host)
 				return path == directory and found or (where == "/" and "" or where) .. "/" .. found
 			end
 			local room = math.max(256, math.min(widest, ctx.data.budget - 600))
-			local options = ask(args)
-			options.limit = most
-			if options.files then
-				local glob, wrong = below(options.files, path)
-				if not glob then
-					return finish("refused", "not searched: " .. wrong)
-				end
-				options.files = glob
-			end
 			local started, why = pcall(wraith.fs.search_async, path, options, function(found)
 				wraith.resource.release(found.resource.id)
 				if found.data.state == "cancelled" then
@@ -177,7 +179,7 @@ function M.setup(host)
 				ends(said, head .. " · " .. text .. missing(result))
 			end)
 			if not started then
-				finish("failed", "not searched: " .. tostring(why):gsub("^.-fs%.search: ", ""))
+				ends("failed", "not searched: " .. tostring(why):gsub("^.-fs%.search: ", ""))
 			end
 		end
 
