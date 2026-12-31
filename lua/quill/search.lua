@@ -4,14 +4,34 @@ local M = {}
 
 local most = 200
 local widest = 32768
+local furthest = 10000
 
--- line writes a pattern or a path in one short line.
+-- line writes a pattern or a path in one short line, with its references before it is cut.
 local function line(text, limit)
-	text = text:gsub("%c", " ")
+	text = wraith.standins.redact(text):gsub("%c", " ")
 	if #text > limit then
 		text = text:sub(1, limit):gsub("[\128-\191]*$", ""):gsub("[\194-\244]$", "") .. "…"
 	end
 	return text
+end
+
+-- below turns a glob that names the searched folder into one from there. it returns nothing and why for one that leads
+-- anywhere else.
+local function below(glob, path)
+	local home = os.getenv("HOME")
+	if home and glob:sub(1, 2) == "~/" then
+		glob = home .. glob:sub(2)
+	end
+	local folder = wraith.standins.redact(path == "/" and path or path .. "/")
+	if glob:sub(1, #folder) == folder then
+		glob = glob:sub(#folder + 1)
+	elseif glob:sub(1, 1) == "/" then
+		return nil, "the glob is not below the searched directory: give that one as path."
+	end
+	if ("/" .. glob .. "/"):find("/../", 1, true) then
+		return nil, "a glob cannot lead out of the searched directory: give the other one as path."
+	end
+	return glob
 end
 
 -- count writes a number with its noun.
@@ -101,6 +121,66 @@ function M.setup(host)
 	-- tool registers one of them. ask turns the arguments into options of the search, and tell its result into what the
 	-- row says and what the assistant is told.
 	local function tool(name, description, properties, folders, ask, tell)
+		local function look(ctx, args, at)
+			local directory = ctx.data.directory
+			local path = host.absolute(at or ".", directory)
+			local where = path == directory and "." or host.shown(path, directory)
+			local head = '"' .. line(args.pattern, 60) .. '" in ' .. line(where, 80)
+			local function finish(result, text, details)
+				local state = { row = name .. " " .. head .. " · " .. result, text = text }
+				wraith.invocation.finish(ctx.invocation.id, { details = details, state = state })
+			end
+			local function ends(result, text)
+				finish(result, text, { kind = "read", path = path, text = text })
+			end
+
+			if host.private(path) then
+				return finish("refused", "not searched: " .. host.secret)
+			end
+			local info, problem = host.stat(path)
+			if not info then
+				return ends("failed", "not searched: " .. problem)
+			end
+			if not info.exists then
+				return ends("no such " .. (folders and "directory" or "path"), "there is no " .. where .. ".")
+			end
+			if info.type ~= "directory" and (folders or info.type ~= "file") then
+				return ends("not a directory", where .. " is not a directory.")
+			end
+
+			local function named(found)
+				if info.type == "file" then
+					return where
+				end
+				return path == directory and found or (where == "/" and "" or where) .. "/" .. found
+			end
+			local room = math.max(256, math.min(widest, ctx.data.budget - 600))
+			local options = ask(args)
+			options.limit = most
+			if options.files then
+				local glob, wrong = below(options.files, path)
+				if not glob then
+					return finish("refused", "not searched: " .. wrong)
+				end
+				options.files = glob
+			end
+			local started, why = pcall(wraith.fs.search_async, path, options, function(found)
+				wraith.resource.release(found.resource.id)
+				if found.data.state == "cancelled" then
+					return
+				end
+				if found.data.state ~= "completed" then
+					return ends("failed", "not searched: " .. tostring(found.data.error))
+				end
+				local result = found.data.result
+				local said, text = tell(args, result, named, room)
+				ends(said, head .. " · " .. text .. missing(result))
+			end)
+			if not started then
+				finish("failed", "not searched: " .. tostring(why):gsub("^.-fs%.search: ", ""))
+			end
+		end
+
 		properties.pattern.type, properties.pattern.minLength = "string", 1
 		wraith.tools.register(name, {
 			description = description,
@@ -117,56 +197,14 @@ function M.setup(host)
 				additionalProperties = false,
 			},
 			prepare = function(ctx)
-				local args, directory = ctx.data.arguments, ctx.data.directory
-				local path = host.absolute(args.path or ".", directory)
-				local where = path == directory and "." or host.shown(path, directory)
-				local head = '"' .. line(args.pattern, 60) .. '" in ' .. line(where, 80)
-				local function finish(result, text, details)
-					local state = { row = name .. " " .. head .. " · " .. result, text = text }
-					wraith.invocation.finish(ctx.invocation.id, { details = details, state = state })
+				local args = ctx.data.arguments
+				-- the pattern keeps a reference and finds its places; a path with one is that of the file.
+				if not (args.path or ""):find("wraith::", 1, true) then
+					return look(ctx, args, args.path)
 				end
-				local function ends(result, text)
-					finish(result, text, { kind = "read", path = path, text = text })
-				end
-
-				if host.private(path) then
-					return finish("refused", "not searched: " .. host.secret)
-				end
-				local info, problem = host.stat(path)
-				if not info then
-					return ends("failed", "not searched: " .. problem)
-				end
-				if not info.exists then
-					return ends("no such " .. (folders and "directory" or "path"), "there is no " .. where .. ".")
-				end
-				if info.type ~= "directory" and (folders or info.type ~= "file") then
-					return ends("not a directory", where .. " is not a directory.")
-				end
-
-				local function named(found)
-					if info.type == "file" then
-						return where
-					end
-					return path == directory and found or (where == "/" and "" or where) .. "/" .. found
-				end
-				local room = math.max(256, math.min(widest, ctx.data.budget - 600))
-				local options = ask(args)
-				options.limit = most
-				local started, why = pcall(wraith.fs.search_async, path, options, function(found)
-					wraith.resource.release(found.resource.id)
-					if found.data.state == "cancelled" then
-						return
-					end
-					if found.data.state ~= "completed" then
-						return ends("failed", "not searched: " .. tostring(found.data.error))
-					end
-					local result = found.data.result
-					local said, text = tell(args, result, named, room)
-					ends(said, head .. " · " .. text .. missing(result))
+				wraith.standins.fill({ text = args.path }, function(filled)
+					look(ctx, args, filled.data.ok and filled.data.result.text or args.path)
 				end)
-				if not started then
-					finish("failed", "not searched: " .. tostring(why):gsub("^.-fs%.search: ", ""))
-				end
 			end,
 		})
 	end
@@ -176,12 +214,12 @@ function M.setup(host)
 		"Search the text of files, in place of grep or rg in a shell. Matches come as path:line: text. What git "
 			.. "ignores and binary files are left out. The reply gives the offset when more follows.",
 		{
-			pattern = { description = "RE2 regular expression" },
+			pattern = { description = "RE2 regular expression, matched one line at a time" },
 			path = { type = "string", description = "file or directory; the working directory when omitted" },
 			glob = { type = "string", description = "only these files, such as *.go or src/**/*.ts" },
 			ignore_case = { type = "boolean" },
 			context = { type = "integer", minimum = 0, maximum = 10, description = "lines around each match" },
-			offset = { type = "integer", minimum = 0, description = "matches to skip" },
+			offset = { type = "integer", minimum = 0, maximum = furthest, description = "matches to skip" },
 		},
 		false,
 		function(args)
@@ -206,6 +244,9 @@ function M.setup(host)
 				said = "matches " .. (skipped + 1) .. "-" .. (skipped + held) .. " in " .. count(files, "file", "files")
 			end
 			local follows = more and "; more follow: repeat the call with offset " .. (skipped + held) or ""
+			if more and skipped + held > furthest then
+				follows = "; more follow: narrow the pattern to see them"
+			end
 			return said, said .. follows .. ":\n" .. text
 		end
 	)

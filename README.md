@@ -27,7 +27,9 @@ wraith goes through the folders itself, so nothing has to be installed and nothi
 src/app.go:12: func Key(name string) string {
 ```
 
-up to 200 matches or files are told at once, and at most 32 kib of them. a line longer than 512 bytes is cut around its match. `glob` has no next page: the reply says to narrow the pattern. after 20 seconds or 100,000 files a search ends and says so.
+a glob is read from the searched directory. one that begins with the whole path of it is taken too, and one that leads anywhere else is refused with the reason. an expression is compared with one line at a time.
+
+up to 200 matches or files are told at once, and at most 32 kib of them. `offset` goes up to 10,000; past that the reply says to narrow the pattern. a line longer than 512 bytes is cut around its match. `glob` has no next page: the reply says to narrow the pattern. after 20 seconds or 100,000 files a search ends and says so.
 
 ## undo
 
@@ -47,7 +49,7 @@ each generating request names its path as it arrives. `write` shows the received
 
 ## finding the text of an edit
 
-one call may hold several edits of a file. they are made in order, each in what the one before left, and are one change: one diff, one question, one `/undo`, one check of the syntax. when one cannot be made none is, and the reply says which and why.
+one call may hold up to 50 edits of a file. they are made in order, each in what the one before left, and are one change: one diff, one question, one `/undo`, one check of the syntax. when one cannot be made none is, and the reply says which and why.
 
 an edit names the text it replaces. quill looks for it exactly as written. when it is not there, a few differences a model makes without meaning them are forgiven, each only when it leaves exactly one place:
 
@@ -73,7 +75,7 @@ both leave a file alone that was saved, replaced or removed while they worked, f
 
 ## what the assistant is shown
 
-a reading and the reply to a change go through wraith like any tool's reply, so a private value of yours in a file is shown to the assistant as its reference, `wraith::NAME`, and an edit that names the reference finds the value. a search sees the references only: no pattern finds a value or tells that it is there, and `wraith::NAME` finds its places. a long line has its references before it is cut, so no half of a value is left over.
+a reading and the reply to a change go through wraith like any tool's reply, so a private value of yours in a file is shown to the assistant as its reference, `wraith::NAME`, and an edit that names the reference finds the value. a search sees the references only: no pattern finds a value or tells that it is there, and `wraith::NAME` finds its places. in the `path` of a search it is filled in, so a file with a value in its name can be searched. a value of several lines counts as one line in every reply. a long line has its references before it is cut, so no half of a value is left over.
 
 three places of wraith's own are neither read, searched nor changed, by their path or through a link to it: the directory of your private values, `config.yaml` with its earlier copies, which may hold a provider's key, and the directory of a chatgpt sign-in. other files are read locally before you are asked whether the assistant gets them, outside the working directory too. the question shows what it would get, and that is what it gets, also when the file changes while the question waits. when to ask is a setting of the approval package, `packages.approval.share`.
 
