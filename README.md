@@ -58,7 +58,7 @@ both leave a file alone that was saved, replaced or removed while they worked, f
 
 ## what the assistant is shown
 
-a reading and the reply to a change go through wraith like any tool's reply, so a private value of yours in a file is shown to the assistant as its reference, `wraith::NAME`, and an edit that names the reference finds the value.
+a reading and the reply to a change go through wraith like any tool's reply, so a private value of yours in a file is shown to the assistant as its reference, `wraith::NAME`, and an edit that names the reference finds the value. a long line has its references before it is cut, so no half of a value is left over.
 
 three places of wraith's own are neither read nor changed, by their path or through a link to it: the directory of your private values, `config.yaml` with its earlier copies, which may hold a provider's key, and the directory of a chatgpt sign-in. other files are read locally before you are asked whether the assistant gets them, outside the working directory too. the question shows what it would get, and that is what it gets, also when the file changes while the question waits. when to ask is a setting of the approval package, `packages.approval.share`.
 
@@ -104,7 +104,7 @@ require("shroud").setup({
 })
 ```
 
-an unknown option stops the package from loading, with a message that names it. requires wraith host api 2 with `wraith.capabilities.tool_change_counts`, `files_restore`, `text_hash` and `filesystem`; the checkers also need `process`.
+an unknown option stops the package from loading, with a message that names it. requires wraith host api 2 with `wraith.capabilities.tool_change_counts`, `files_restore`, `standins_redact`, `text_hash` and `filesystem`; the checkers also need `process`.
 
 ## development
 

@@ -155,11 +155,15 @@ local function load(path, name)
 end
 
 -- numbered writes lines of a file with their numbers, each cut to what a line may take, until room runs out.
--- it returns the text and the last line that fit.
+-- it returns the text and the last line that fit. half of a private value is no longer known for one, so a line has its
+-- references before it is cut.
 local function numbered(lines, from, to, room)
 	local out, used, last = {}, 0, from - 1
 	for index = from, to do
 		local line = lines[index]
+		if #line > longest then
+			line = wraith.standins.redact(line)
+		end
 		if #line > longest then
 			line = line:sub(1, longest):gsub("[\128-\191]*$", ""):gsub("[\194-\244]$", "")
 				.. " … [line cut: "
@@ -236,7 +240,8 @@ function M.setup(options)
 	assert(
 		wraith.capabilities.tool_change_counts
 			and wraith.capabilities.files_restore
-			and wraith.capabilities.paths_secret,
+			and wraith.capabilities.paths_secret
+			and wraith.capabilities.standins_redact,
 		"quill needs a wraith that writes a tool's change to a file, says what it did, can put it back and knows what it keeps to itself"
 	)
 
@@ -419,7 +424,7 @@ function M.setup(options)
 			if result.data:find("\0", 1, true) then
 				return tell("read " .. name .. " · not text", name .. " is not text: " .. info.size .. " bytes.")
 			end
-			local lines = match.split(result.data)
+			local lines = match.split(wraith.standins.redact(result.data))
 			if #lines == 0 then
 				return tell("read " .. name .. " · empty", name .. " is empty.", wraith.text.hash(result.data))
 			end
