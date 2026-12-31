@@ -227,21 +227,32 @@ local function placeholder(content, before)
 	end
 end
 
--- missed says why an edit found no place for itself in a file, and shows the lines that come closest where the
--- conversation was given those. it goes by the file as a reading shows it: a private value may take several lines there
--- and one here.
-local function missed(ctx, path, name, file, edit, done)
-	local text = wraith.standins.redact(file.text)
-	if text ~= file.text then
-		local old, new = wraith.standins.redact(edit.old_string), wraith.standins.redact(edit.new_string)
-		local there, found = match.replace(text, old, new, edit.replace_all == true)
-		if there then
-			local _, starts = match.split(text)
-			local from = match.line(starts, found.at)
-			found = { kind = "none", from = from, to = math.min(#starts, from + #match.split(old) - 1) }
+-- unfilled names a reference a new text of a file holds in place of the private text that stands there now. one the
+-- conversation can fill in was filled in before.
+local function unfilled(content, file)
+	local function references(text)
+		local held = {}
+		for name in text:gmatch("wraith::[%u_][%u%d_]*") do
+			held[name] = (held[name] or 0) + 1
 		end
-		done = found
+		return held
 	end
+	local written = references(content)
+	if not next(written) then
+		return nil
+	end
+	local literal, shown = references(file.text), references(wraith.standins.redact(file.text))
+	for name, times in pairs(written) do
+		local before = literal[name] or 0
+		if times > before and (shown[name] or 0) > before then
+			return name
+		end
+	end
+end
+
+-- missed says why an edit found no place for itself in a file, and shows the lines that come closest where the
+-- conversation was given those. text is the file as a reading shows it.
+local function missed(ctx, path, name, file, text, done)
 	if done.kind == "many" then
 		local where = table.concat(done.lines, ", ", 1, math.min(#done.lines, 12))
 		if #done.lines > 12 then
@@ -289,10 +300,10 @@ local function missed(ctx, path, name, file, edit, done)
 end
 
 -- failed tells why one of several edits cannot be made, in terms of the file and not of what earlier edits made of it.
-local function failed(ctx, path, name, file, edits, index, done)
-	local edit = edits[index]
+local function failed(ctx, path, name, file, index, edit, done)
+	local text = wraith.standins.redact(file.text)
 	if index > 1 then
-		local there, first = match.replace(file.text, edit.old_string, edit.new_string, edit.replace_all == true)
+		local there, first = match.replace(text, edit.old, edit.new, edit.all)
 		local many = not there and first.kind == "many"
 		if done.kind == "many" and not many then
 			return "matches " .. #done.lines .. " places",
@@ -305,36 +316,54 @@ local function failed(ctx, path, name, file, edits, index, done)
 		end
 		done = first
 	end
-	return missed(ctx, path, name, file, edit, done)
+	return missed(ctx, path, name, file, text, done)
 end
 
 -- replaced makes the edits of a call one after the other, each with the time of a callback of its own. it hands on the
--- text they leave and what was done: how many places, the first byte that changed, the text the last edit put in, and
--- what was forgiven. when one cannot be made it hands on nothing, why, and what the assistant is told.
+-- text they leave and what was done: that text as a reading shows it, how many places, the first byte of it that
+-- changed, the text the last edit put in, and what was forgiven. when one cannot be made it hands on nothing, why, and
+-- what the assistant is told. each edit is made in what the assistant was shown first, so that one with a guess at a
+-- private value is not found, right or wrong, and in the file only where that comes to the same.
 local function replaced(ctx, path, name, file, edits, hand)
-	local content, all = file.text, { count = 0, at = math.huge, how = "" }
+	local redact = wraith.standins.redact
+	local content, all = file.text, { shown = redact(file.text), count = 0, at = math.huge, how = "" }
 	local function step(index)
-		local edit = edits[index]
-		if not edit then
+		local given = edits[index]
+		if not given then
 			return hand(content, all)
 		end
 		local which = #edits > 1 and "edit " .. index .. " of " .. #edits .. ": " or ""
-		if edit.old_string == edit.new_string then
+		if given.old_string == given.new_string then
 			return hand(nil, "no change", which .. "old_string and new_string are the same.")
 		end
-		local changed, done = match.replace(content, edit.old_string, edit.new_string, edit.replace_all == true)
-		if not changed then
+		local edit = { old = redact(given.old_string), new = redact(given.new_string), all = given.replace_all == true }
+		local shown, done = match.replace(all.shown, edit.old, edit.new, edit.all)
+		if not shown then
 			return wraith.schedule(function()
-				local why, text = failed(ctx, path, name, file, edits, index, done)
+				local why, text = failed(ctx, path, name, file, index, edit, done)
 				hand(nil, why, which .. text)
 			end)
+		end
+		local changed = shown
+		if content ~= all.shown or edit.old ~= given.old_string or edit.new ~= given.new_string then
+			changed = match.replace(content, given.old_string, given.new_string, edit.all)
+			if not changed or redact(changed) ~= shown then
+				return hand(
+					nil,
+					"private value",
+					which
+						.. "old_string holds a private value that cannot be matched here, or cannot be told apart from one. leave references out of it and add lines around it that have none."
+				)
+			end
 		end
 		if #changed > largest - spare then
 			local text = name .. " would be larger than what can be changed at once, a little under 1 mib."
 			return hand(nil, "too large", which .. text)
 		end
 
-		content, all.new = changed, done.new
+		-- in one assignment with two fields the lua wraith runs on puts the name of a field into content.
+		content = changed
+		all.shown, all.new = shown, done.new
 		all.count, all.at = all.count + done.count, math.min(all.at, done.at)
 		if done.how then
 			local whose = #edits > 1 and " old_string of edit " .. index or " old_string"
@@ -373,6 +402,16 @@ function M.setup(options)
 	-- the file the change was made from, when there is one: one that is not like that any more is left alone. a
 	-- conversation that wrote the whole file, or knows how it stood, has it in front of it afterwards as well.
 	local function propose(ctx, path, row, content, state, file)
+		local lost = file and unfilled(content, file)
+		if lost then
+			return refused(
+				ctx,
+				state.row .. " · private value",
+				(row == "write" and "nothing was written: " or "nothing was changed: ")
+					.. lost
+					.. " stands for a private text of the file that cannot be filled in here, so the reference would replace it. change the parts around it with edit, and leave it out of new_string."
+			)
+		end
 		local had, spans
 		if file then
 			had, spans = known(ctx.data.session, path, file.text)
@@ -623,10 +662,10 @@ function M.setup(options)
 				local text = "replaced " .. count(done.count, "place") .. " in " .. name
 				text = text .. (#args.edits > 1 and " with " .. #args.edits .. " edits." or ".") .. done.how
 				local excerpt
-				local lines, starts = match.split(wraith.standins.redact(content))
-				local line = match.line(starts, #wraith.standins.redact(content:sub(1, done.at - 1)) + 1)
+				local lines, starts = match.split(done.shown)
+				local line = match.line(starts, done.at)
 				if done.count == 1 and #lines > 0 then
-					local added = #match.split(wraith.standins.redact(done.new))
+					local added = #match.split(done.new)
 					local from, to = math.max(1, line - 2), math.min(#lines, line + added + 1)
 					to = math.min(to, from + 39)
 					excerpt = " the file now reads, at lines " .. from .. "-" .. to .. ":\n"
