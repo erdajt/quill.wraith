@@ -1,20 +1,33 @@
 # quill
 
-the assistant's hands on your files: `read`, `edit` and `write`. quill looks at the file before anybody is asked, so a question shows the text the assistant would get, or the diff of the change. it asks nothing itself: that is what [approval.wraith](https://github.com/erdajt/approval.wraith) does, by your mode. a change is never written by quill: it works out the file as it would be, and wraith writes exactly that once it is allowed and can undo it.
+the assistant's hands on your files: `read`, `grep`, `glob`, `edit` and `write`. quill looks at the files before anybody is asked, so a question shows the text the assistant would get, or the diff of the change. it asks nothing itself: that is what [approval.wraith](https://github.com/erdajt/approval.wraith) does, by your mode. a change is never written by quill: it works out the file as it would be, and wraith writes exactly that once it is allowed and can undo it.
 
-quill ships with wraith and loads through Shroud. without it the assistant changes files with `sed`, heredocs and redirects in commands, and there is no `/undo`.
+quill ships with wraith and loads through Shroud. without it the assistant searches and changes files with `sed`, heredocs and redirects in commands, and there is no `/undo`.
 
 ## the tools
 
 | tool | what it does |
 | --- | --- |
 | `read` | returns the lines of a file, each with its number, or the names in a directory. `offset` is the line to start at, and a negative one counts back from the last line. `limit` is how many lines; without one the reply takes as many as the conversation has room for and says which offset to ask for next |
+| `grep` | finds the lines a `pattern` fits, an [RE2 expression](https://github.com/google/re2/wiki/Syntax), in a file or below a directory. `glob` narrows the files, `ignore_case` and `context` do what they say, and `offset` passes over matches already seen |
+| `glob` | finds files by name, such as `**/*.go`, the ones changed last first |
 | `edit` | makes one or more `edits` in a file, each of which replaces `old_string` with `new_string`. the text must stand in one place, unless `replace_all` is set |
 | `write` | creates a file, or replaces one whole, with `content` |
 
-all three are answered in place: no job, one row in the transcript, such as `read scan.go · lines 1-80 of 412` or `edit scan.go · +3 −1`. each call counts toward `execution.tool_calls` for the turn. `za` on the row of a change opens its diff. `enter` on a completed change opens the file’s current text in your configured editor; on a change waiting in blocks mode it opens the proposed text.
+all are answered in place: no job, one row in the transcript, such as `read scan.go · lines 1-80 of 412`, `grep "func Key" in src · 12 matches in 4 files` or `edit scan.go · +3 −1`. each call counts toward `execution.tool_calls` for the turn. `za` on the row of a change opens its diff. `enter` on a completed change opens the file’s current text in your configured editor; on a change waiting in blocks mode it opens the proposed text.
 
-what happens to a change is for the approval package to decide, by your mode: in `manual` you see the diff and apply it, open it in your editor to change it yourself, or reject it; in `auto` a change inside the working directory is made without a question, and one outside it, under `.git` or to wraith's configuration asks; `dangerous` asks for none. without an approval package every reading and every change goes ahead.
+what happens to a change is for the approval package to decide, by your mode: in `manual` you see the diff and apply it, open it in your editor to change it yourself, or reject it; in `auto` a change inside the working directory is made without a question, and one outside it, under `.git` or to wraith's configuration asks; `dangerous` asks for none. without an approval package every reading and every change goes ahead. a search is a reading: `manual` shows how much was found before the assistant is given it.
+
+## searching
+
+wraith goes through the folders itself, so nothing has to be installed and nothing runs in a shell. what git ignores is left out, by the same files git reads, also where there is no repository; name an ignored folder as `path` to look into it. a `.git` directory, links and files that are not text are left out too, and files over 4 mib, which the reply counts.
+
+```
+"func Key" in src · matches 1-200 in 31 files; more follow: repeat the call with offset 200:
+src/app.go:12: func Key(name string) string {
+```
+
+up to 200 matches or files are told at once, and at most 32 kib of them. a line longer than 512 bytes is cut around its match. `glob` has no next page: the reply says to narrow the pattern. after 20 seconds or 100,000 files a search ends and says so.
 
 ## undo
 
@@ -60,9 +73,9 @@ both leave a file alone that was saved, replaced or removed while they worked, f
 
 ## what the assistant is shown
 
-a reading and the reply to a change go through wraith like any tool's reply, so a private value of yours in a file is shown to the assistant as its reference, `wraith::NAME`, and an edit that names the reference finds the value. a long line has its references before it is cut, so no half of a value is left over.
+a reading and the reply to a change go through wraith like any tool's reply, so a private value of yours in a file is shown to the assistant as its reference, `wraith::NAME`, and an edit that names the reference finds the value. a search sees the references only: no pattern finds a value or tells that it is there, and `wraith::NAME` finds its places. a long line has its references before it is cut, so no half of a value is left over.
 
-three places of wraith's own are neither read nor changed, by their path or through a link to it: the directory of your private values, `config.yaml` with its earlier copies, which may hold a provider's key, and the directory of a chatgpt sign-in. other files are read locally before you are asked whether the assistant gets them, outside the working directory too. the question shows what it would get, and that is what it gets, also when the file changes while the question waits. when to ask is a setting of the approval package, `packages.approval.share`.
+three places of wraith's own are neither read, searched nor changed, by their path or through a link to it: the directory of your private values, `config.yaml` with its earlier copies, which may hold a provider's key, and the directory of a chatgpt sign-in. other files are read locally before you are asked whether the assistant gets them, outside the working directory too. the question shows what it would get, and that is what it gets, also when the file changes while the question waits. when to ask is a setting of the approval package, `packages.approval.share`.
 
 after a change, when the language's own checker is installed, quill runs it on the file as it would stand and tells the assistant what it found, so a missing bracket is fixed in the next step and not three steps later. the change is still made: a file is often broken halfway through a larger change. a file that did not parse before the change either is not reported: it is written in a dialect the checker does not read, such as jsx in a `.js` file or comments in json, or was broken already.
 
@@ -106,7 +119,7 @@ require("shroud").setup({
 })
 ```
 
-an unknown option stops the package from loading, with a message that names it. requires wraith host api 2 with `wraith.capabilities.tool_change_counts`, `files_restore`, `standins_redact`, `text_hash` and `filesystem`; the checkers also need `process`.
+an unknown option stops the package from loading, with a message that names it. requires wraith host api 2 with `wraith.capabilities.tool_change_counts`, `files_restore`, `files_search`, `standins_redact`, `text_hash` and `filesystem`; the checkers also need `process`.
 
 ## development
 
@@ -116,6 +129,6 @@ format lua with [stylua](https://github.com/JohnnyMorganz/StyLua) 2.6.0 using th
 stylua --check --verify lua
 ```
 
-wraith's integration tests drive the pinned commit of this package through the host: readings whole and in parts, edits that match exactly, by a forgiven difference, twice and not at all, windows line ends, the refusals of `write`, wraith's private places, `/undo` with each of its outcomes, a private value kept as its reference, and the syntax check. set `WRAITH_QUILL_SOURCE` to a checkout and run `go test ./internal/ui` in wraith's repository to test that instead of the pinned commit.
+wraith's integration tests drive the pinned commit of this package through the host: readings whole and in parts, searches in pages and past what git ignores, several edits in one call, edits that match exactly, by a forgiven difference, twice and not at all, windows line ends, the refusals of `write`, wraith's private places, `/undo` with each of its outcomes, a private value kept as its reference, and the syntax check. set `WRAITH_QUILL_SOURCE` to a checkout and run `go test ./internal/ui` in wraith's repository to test that instead of the pinned commit.
 
 licensed under [gnu gpl v3](LICENSE).

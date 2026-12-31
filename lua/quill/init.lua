@@ -1,8 +1,9 @@
--- quill gives the assistant three tools for the user's files: read, edit and write. each looks at the file before
--- anybody is asked about the call, so what the user decides on is what the assistant is told. a change is never
+-- quill gives the assistant its tools for the user's files: read, grep, glob, edit and write. each looks at the files
+-- before anybody is asked about the call, so what the user decides on is what the assistant is told. a change is never
 -- written here: quill works out the file as it would be, and wraith writes it once it is allowed and can undo it.
 local match = require("quill.match")
 local check = require("quill.check")
+local search = require("quill.search")
 
 local M = {}
 
@@ -341,8 +342,9 @@ function M.setup(options)
 		wraith.capabilities.tool_change_counts
 			and wraith.capabilities.files_restore
 			and wraith.capabilities.paths_secret
+			and wraith.capabilities.files_search
 			and wraith.capabilities.standins_redact,
-		"quill needs a wraith that writes a tool's change to a file, says what it did, can put it back and knows what it keeps to itself"
+		"quill needs a wraith that writes a tool's change to a file, says what it did, can put it back, searches files and knows what it keeps to itself"
 	)
 
 	-- refused ends the look at a call that does nothing: nobody is asked about it, and the assistant is told why.
@@ -544,6 +546,8 @@ function M.setup(options)
 			)
 		end,
 	})
+
+	search.setup({ absolute = absolute, shown = shown, stat = stat, private = private, secret = secret, run = answer })
 
 	wraith.tools.register("edit", {
 		description = "Change parts of a file that exists, in place of write, sed or a heredoc; it need not be read "
